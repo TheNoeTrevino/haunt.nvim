@@ -18,12 +18,13 @@
 ---@field load fun(): boolean
 ---@field restore_buffer_bookmarks fun(bufnr: number): boolean
 ---@field save fun(): boolean
----@field annotate fun(text?: string): boolean
+---@field annotate fun(text?: string, range?: HauntLineRange): boolean
 ---@field clear fun(): boolean
 ---@field clear_all fun(): boolean
 ---@field next fun(): boolean
 ---@field prev fun(): boolean
 ---@field delete_by_id fun(bookmark_id: string): boolean
+---@field annotate_by_id fun(bookmark_id: string, text: string): boolean
 ---@field to_quickfix fun(opts?: QuickfixOpts): boolean
 ---@field yank_locations fun(opts?: SidekickOpts): boolean
 ---@field cleanup_buffer_tracking fun(bufnr: number)
@@ -94,61 +95,15 @@ local function ensure_modules()
 	end
 end
 
---- Clean up all visual elements for a bookmark
---- Removes extmarks, signs, and annotations from the buffer
----@param bufnr number Buffer number
----@param bookmark Bookmark The bookmark whose visuals should be cleaned up
-local function cleanup_bookmark_visuals(bufnr, bookmark)
-	ensure_modules()
-	---@cast display -nil
-
-	-- Delete annotation extmark if it exists
-	if bookmark.annotation_extmark_id then
-		display.hide_annotation(bufnr, bookmark.annotation_extmark_id)
-	end
-
-	if bookmark.extmark_id then
-		-- Delete the extmark
-		display.delete_bookmark_mark(bufnr, bookmark.extmark_id)
-
-		-- Unplace the sign
-		display.unplace_sign(bufnr, bookmark.extmark_id)
-	end
-end
-
---- Re-create visual elements for a bookmark whose previous visuals were torn down.
---- Used by delete-path rollback when save fails: the bookmark is being put back
---- into the store, and the user's screen needs the sign/extmark/annotation back.
----@param bufnr number Buffer number
----@param bookmark Bookmark The bookmark to re-render. Its extmark/annotation IDs are reassigned.
-local function recreate_bookmark_visuals(bufnr, bookmark)
-	ensure_modules()
-	---@cast display -nil
-
-	local new_extmark_id = display.set_bookmark_mark(bufnr, bookmark)
-	if not new_extmark_id then
-		bookmark.extmark_id = nil
-		bookmark.annotation_extmark_id = nil
-		return
-	end
-	bookmark.extmark_id = new_extmark_id
-	display.place_sign(bufnr, bookmark.line, new_extmark_id)
-
-	if bookmark.note and _annotations_visible then
-		bookmark.annotation_extmark_id = display.show_annotation(bufnr, bookmark.line, bookmark.note)
-	else
-		bookmark.annotation_extmark_id = nil
-	end
-end
-
 --- Create a bookmark with visual elements and persist it
 --- This is a helper function to avoid code duplication between toggle_annotation() and annotate()
 ---@param bufnr number Buffer number
 ---@param filepath string Normalized absolute file path
 ---@param line number 1-based line number
 ---@param note string|nil Optional annotation text
+---@param end_line? number Optional 1-based last line, for a range annotation
 ---@return boolean success True if bookmark was created and persisted successfully
-local function create_and_persist_bookmark(bufnr, filepath, line, note)
+local function create_and_persist_bookmark(bufnr, filepath, line, note, end_line)
 	ensure_modules()
 	---@cast store -nil
 	---@cast display -nil
@@ -156,7 +111,7 @@ local function create_and_persist_bookmark(bufnr, filepath, line, note)
 	---@cast hooks -nil
 
 	-- Create bookmark with unique ID
-	local new_bookmark, err = persistence.create_bookmark(filepath, line, note)
+	local new_bookmark, err = persistence.create_bookmark(filepath, line, note, end_line)
 	if not new_bookmark then
 		vim.notify("haunt.nvim: Failed to create bookmark: " .. (err or "unknown error"), vim.log.levels.ERROR)
 		return false
@@ -174,24 +129,11 @@ local function create_and_persist_bookmark(bufnr, filepath, line, note)
 		end
 	end
 
-	-- Set extmark for line tracking
-	local extmark_id = display.set_bookmark_mark(bufnr, new_bookmark)
-	if not extmark_id then
+	-- A new note is always shown, even while annotations are hidden
+	if not display.render_bookmark(bufnr, new_bookmark, true) then
 		vim.notify("haunt.nvim: Failed to create extmark", vim.log.levels.ERROR)
 		return false
 	end
-
-	-- Store extmark_id in bookmark
-	new_bookmark.extmark_id = extmark_id
-
-	-- Show annotation as virtual text if note exists
-	if note then
-		local annotation_extmark_id = display.show_annotation(bufnr, line, note)
-		new_bookmark.annotation_extmark_id = annotation_extmark_id
-	end
-
-	-- Place sign (using extmark_id as sign_id)
-	display.place_sign(bufnr, line, extmark_id)
 
 	-- Add to store
 	store.add_bookmark(new_bookmark)
@@ -201,12 +143,7 @@ local function create_and_persist_bookmark(bufnr, filepath, line, note)
 	if not save_ok then
 		-- Rollback: remove from store and clean up all visual elements
 		store.remove_bookmark(new_bookmark)
-
-		if new_bookmark.annotation_extmark_id then
-			display.hide_annotation(bufnr, new_bookmark.annotation_extmark_id)
-		end
-		display.delete_bookmark_mark(bufnr, extmark_id)
-		display.unplace_sign(bufnr, extmark_id)
+		display.clear_bookmark(bufnr, new_bookmark)
 		vim.notify("haunt.nvim: Failed to save bookmarks", vim.log.levels.ERROR)
 		return false
 	end
@@ -216,49 +153,51 @@ local function create_and_persist_bookmark(bufnr, filepath, line, note)
 		bufnr = bufnr,
 		file = filepath,
 		line = line,
+		end_line = new_bookmark.end_line,
 	})
 
 	return true
 end
 
---- Update an existing bookmark's annotation
+--- Update an existing bookmark's annotation, and optionally its range
 ---@param bufnr number Buffer number
----@param line number 1-based line number
 ---@param bookmark Bookmark The bookmark to update
 ---@param new_note string The new annotation text
+---@param resize_to? number New 1-based last line. Equal to the first line makes it a single line.
 ---@return boolean success True if bookmark was updated and persisted successfully
-local function update_bookmark_annotation(bufnr, line, bookmark, new_note)
+local function update_bookmark_annotation(bufnr, bookmark, new_note, resize_to)
 	ensure_modules()
 	---@cast store -nil
 	---@cast display -nil
 	---@cast hooks -nil
+	---@cast persistence -nil
 
-	local old_note = bookmark.note
-	local old_annotation_extmark_id = bookmark.annotation_extmark_id
+	local snapshot = { note = bookmark.note, end_line = bookmark.end_line }
+	local was_shown = bookmark.annotation_extmark_id ~= nil
 
-	-- Hide old annotation if it exists
-	if old_annotation_extmark_id then
-		display.hide_annotation(bufnr, old_annotation_extmark_id)
+	-- Only a resize redraws the tracking extmark, so it tracks the new end. A
+	-- note edit must keep it: a fresh extmark would lose the end that undo
+	-- restores after a range is shrunk or collapsed.
+	---@param show_note boolean
+	local function render(show_note)
+		if resize_to then
+			display.render_bookmark(bufnr, bookmark, show_note)
+		elseif show_note then
+			display.render_note(bufnr, bookmark)
+		else
+			display.clear_note(bufnr, bookmark)
+		end
 	end
 
-	-- Show new annotation and update bookmark
-	local new_extmark_id = display.show_annotation(bufnr, line, new_note)
 	bookmark.note = new_note
-	bookmark.annotation_extmark_id = new_extmark_id
+	if resize_to then
+		bookmark.end_line = persistence.normalize_end_line(bookmark.line, resize_to)
+	end
+	render(true)
 
-	-- Save to persistence
-	local save_ok = store.save()
-	if not save_ok then
-		-- Rollback
-		bookmark.note = old_note
-		bookmark.annotation_extmark_id = old_annotation_extmark_id
-		if new_extmark_id then
-			display.hide_annotation(bufnr, new_extmark_id)
-		end
-
-		if old_annotation_extmark_id then
-			bookmark.annotation_extmark_id = display.show_annotation(bufnr, line, old_note or "")
-		end
+	if not store.save() then
+		bookmark.note, bookmark.end_line = snapshot.note, snapshot.end_line
+		render(was_shown)
 
 		vim.notify("haunt.nvim: Failed to save bookmarks after annotation update", vim.log.levels.ERROR)
 		return false
@@ -268,9 +207,12 @@ local function update_bookmark_annotation(bufnr, line, bookmark, new_note)
 		bookmark = bookmark,
 		bufnr = bufnr,
 		file = bookmark.file,
-		line = line,
-		old_note = old_note,
+		line = bookmark.line,
+		end_line = bookmark.end_line,
+		old_note = snapshot.note,
 		new_note = new_note,
+		old_end_line = snapshot.end_line,
+		new_end_line = bookmark.end_line,
 	})
 
 	return true
@@ -278,9 +220,9 @@ end
 
 --- Toggle annotation visibility at the current cursor position.
 ---
---- If a bookmark exists at the current line and has an annotation,
---- this will show/hide the annotation virtual text. If no annotation
---- exists, does nothing.
+--- Acts on the bookmark starting on the current line, else the innermost
+--- range containing it. If that bookmark has an annotation, this will
+--- show/hide the annotation virtual text. If no annotation exists, does nothing.
 ---
 ---@return boolean success True if toggled successfully
 ---
@@ -307,8 +249,8 @@ function M.toggle_annotation()
 	local line = cursor[1] -- 1-based line number
 	local filepath = utils.normalize_filepath(vim.api.nvim_buf_get_name(bufnr))
 
-	-- Check if a bookmark exists at this line
-	local existing_bookmark, _ = store.get_bookmark_at_line(filepath, line)
+	-- The bookmark starting here, else the innermost range covering the line
+	local existing_bookmark, _ = store.get_innermost_bookmark(filepath, line)
 	if not existing_bookmark then
 		vim.notify("haunt.nvim: No bookmark on this line", vim.log.levels.INFO)
 		return false
@@ -322,12 +264,11 @@ function M.toggle_annotation()
 	-- toggle visibility
 	local visible
 	if existing_bookmark.annotation_extmark_id then
-		display.hide_annotation(bufnr, existing_bookmark.annotation_extmark_id)
-		existing_bookmark.annotation_extmark_id = nil
+		display.clear_note(bufnr, existing_bookmark)
 		visible = false
 	else
-		local extmark_id = display.show_annotation(bufnr, line, existing_bookmark.note)
-		existing_bookmark.annotation_extmark_id = extmark_id
+		-- At the bookmark's own line: the cursor may be inside a range
+		display.render_note(bufnr, existing_bookmark)
 		visible = true
 	end
 
@@ -335,7 +276,8 @@ function M.toggle_annotation()
 		bookmark = existing_bookmark,
 		bufnr = bufnr,
 		file = filepath,
-		line = line,
+		line = existing_bookmark.line,
+		end_line = existing_bookmark.end_line,
 		visible = visible,
 	})
 
@@ -360,7 +302,10 @@ function M.toggle_all_lines()
 	---@cast hooks -nil
 
 	_annotations_visible = not _annotations_visible
+	-- Every range, with a note or not, hides its rail along with the notes
+	display.set_rails_hidden(not _annotations_visible)
 
+	-- Synced, so each bookmark.line is where its extmark sits now
 	local bookmarks = store.get_all_raw()
 	local toggled_count = 0
 	for _, bookmark in ipairs(bookmarks) do
@@ -373,47 +318,21 @@ function M.toggle_all_lines()
 			goto continue
 		end
 
-		-- get line from extmark, persistence can become ood
-		local current_line = nil
-		if bookmark.extmark_id then
-			current_line = display.get_extmark_line(bufnr, bookmark.extmark_id)
-		end
-		if not current_line then -- fallback
-			current_line = bookmark.line
-		end
-
 		-- if line is gone, move on
-		local line_count = vim.api.nvim_buf_line_count(bufnr)
-		if current_line < 1 or current_line > line_count then
+		if bookmark.line > vim.api.nvim_buf_line_count(bufnr) then
 			goto continue
 		end
 
 		-- actual toggling logic
 		if _annotations_visible then
-			-- Only update annotation if it doesn't exist or is at wrong position
-			local needs_update = true
-			if bookmark.annotation_extmark_id then
-				local annotation_line = display.get_extmark_line(bufnr, bookmark.annotation_extmark_id)
-				-- If annotation is already at the correct position, no update needed
-				if annotation_line == current_line then
-					needs_update = false
-				else
-					-- Position changed, hide old annotation
-					display.hide_annotation(bufnr, bookmark.annotation_extmark_id)
-				end
-			end
-
-			if needs_update then
-				local ok, extmark_id = pcall(display.show_annotation, bufnr, current_line, bookmark.note)
-				if ok then
-					bookmark.annotation_extmark_id = extmark_id
-				end
+			-- Only redraw if the note is missing or sits on the wrong line
+			local annotation_line = bookmark.annotation_extmark_id
+				and display.get_extmark_line(bufnr, bookmark.annotation_extmark_id)
+			if annotation_line ~= bookmark.line then
+				display.render_note(bufnr, bookmark)
 			end
 		else
-			if bookmark.annotation_extmark_id then
-				display.hide_annotation(bufnr, bookmark.annotation_extmark_id)
-				bookmark.annotation_extmark_id = nil
-			end
+			display.clear_note(bufnr, bookmark)
 		end
 
 		toggled_count = toggled_count + 1
@@ -437,6 +356,9 @@ function M.are_annotations_visible()
 end
 
 --- Delete the bookmark at the current cursor position.
+---
+--- Deletes the bookmark starting on the current line, else the innermost
+--- range containing it.
 ---
 --- Removes the bookmark from persistence and cleans up all visual elements
 --- (sign, extmarks, annotations).
@@ -465,14 +387,14 @@ function M.delete()
 	local line = cursor[1] -- 1-based line number
 	local filepath = utils.normalize_filepath(vim.api.nvim_buf_get_name(bufnr))
 
-	-- Check if a bookmark exists at this line
-	local existing_bookmark, _ = store.get_bookmark_at_line(filepath, line)
+	-- The bookmark starting here, else the innermost range covering the line
+	local existing_bookmark, index = store.get_innermost_bookmark(filepath, line)
 	if not existing_bookmark then
 		vim.notify("haunt.nvim: No bookmark on this line", vim.log.levels.INFO)
 		return false
 	end
 
-	cleanup_bookmark_visuals(bufnr, existing_bookmark)
+	display.clear_bookmark(bufnr, existing_bookmark)
 	store.remove_bookmark(existing_bookmark)
 
 	-- Save to persistence
@@ -480,8 +402,9 @@ function M.delete()
 	if not save_ok then
 		-- Rollback: re-add to store and re-render visuals so the user's view
 		-- still matches what's on disk. Mirrors create_and_persist_bookmark.
-		store.add_bookmark(existing_bookmark)
-		recreate_bookmark_visuals(bufnr, existing_bookmark)
+		-- Same index, so it stays the older one in a tie-break.
+		store.add_bookmark(existing_bookmark, index)
+		display.render_bookmark(bufnr, existing_bookmark, _annotations_visible)
 		vim.notify("haunt.nvim: Failed to save bookmarks after removal", vim.log.levels.ERROR)
 		return false
 	end
@@ -490,20 +413,63 @@ function M.delete()
 		bookmark = existing_bookmark,
 		bufnr = bufnr,
 		file = filepath,
-		line = line,
+		line = existing_bookmark.line,
+		end_line = existing_bookmark.end_line,
 	})
 
 	vim.notify("haunt.nvim: Bookmark deleted", vim.log.levels.INFO)
 	return true
 end
 
+---@class HauntLineRange
+---@field line1 number 1-based first line
+---@field line2 number 1-based last line
+
+--- Read the line range of the active Visual selection, then leave Visual mode.
+--- Uses getpos("v") and the cursor because '< and '> are not updated until
+--- Visual mode ends. Every Visual mode (v, V, CTRL-V) is treated as linewise.
+---@return HauntLineRange|nil range nil when not in Visual mode
+local function take_visual_range()
+	local mode = vim.fn.mode()
+	if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
+		return nil
+	end
+
+	local line1 = vim.fn.getpos("v")[2]
+	local line2 = vim.fn.getpos(".")[2]
+	vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "nx", false)
+
+	return { line1 = line1, line2 = line2 }
+end
+
+--- Order a line range and clamp it to the buffer.
+---@param range HauntLineRange
+---@param line_count number Lines in the buffer
+---@return number|nil line First line, or nil when the range starts past the buffer
+---@return number|nil end_line Last line
+local function normalize_range(range, line_count)
+	local first = math.min(range.line1, range.line2)
+	local last = math.max(range.line1, range.line2)
+	if first > line_count then
+		return nil, nil
+	end
+	return math.max(first, 1), math.min(last, line_count)
+end
+
 --- Add or edit an annotation for a bookmark.
 ---
---- If a bookmark exists at the current line, updates its annotation.
---- If no bookmark exists, creates a new bookmark with the annotation.
---- Empty input cancels the operation.
+--- If a bookmark starts on the current line, updates its annotation.
+--- Otherwise creates a new bookmark with the annotation, even inside an
+--- existing range. Empty input cancels the operation.
+---
+--- Called from Visual mode (any of v, V, CTRL-V), or given a `range`, the
+--- bookmark covers every selected line: it is anchored at the first line and
+--- its `end_line` is saved with it. A range of one line is a normal bookmark.
+--- If a bookmark already starts on the first line, it is resized to the
+--- range instead of creating a new one.
 ---
 ---@param text? string Optional annotation text. If provided, skips the input prompt.
+---@param range? HauntLineRange Optional line range. Defaults to the Visual selection, if any.
 ---@return boolean success True if annotation was created/updated
 ---
 ---@usage >lua
@@ -512,8 +478,14 @@ end
 ---
 ---   -- Set annotation programmatically
 ---   require('haunt.api').annotate("TODO: Fix this bug")
+---
+---   -- Annotate a Visual selection
+---   vim.keymap.set("x", "<leader>ha", function() require('haunt.api').annotate() end)
+---
+---   -- Annotate lines 40-52 programmatically
+---   require('haunt.api').annotate("extract into a helper", { line1 = 40, line2 = 52 })
 --- <
-function M.annotate(text)
+function M.annotate(text, range)
 	ensure_modules()
 	---@cast store -nil
 
@@ -530,8 +502,24 @@ function M.annotate(text)
 		return false
 	end
 
-	local cursor = vim.api.nvim_win_get_cursor(0)
-	local line = cursor[1] -- 1-based line number
+	-- Always leave Visual mode before prompting, even when a range was passed.
+	local visual_range = take_visual_range()
+	range = range or visual_range
+
+	local line, end_line
+	if range then
+		local line_count = vim.api.nvim_buf_line_count(bufnr)
+		line, end_line = normalize_range(range, line_count)
+		if not line then
+			vim.notify(
+				string.format("haunt.nvim: range starts past the end of the buffer (%d lines)", line_count),
+				vim.log.levels.ERROR
+			)
+			return false
+		end
+	else
+		line = vim.api.nvim_win_get_cursor(0)[1] -- 1-based line number
+	end
 
 	local filepath = utils.normalize_filepath(vim.api.nvim_buf_get_name(bufnr))
 
@@ -553,14 +541,15 @@ function M.annotate(text)
 	end
 
 	if existing_bookmark then
-		local success = update_bookmark_annotation(bufnr, line, existing_bookmark, annotation)
+		-- A range resizes the bookmark that starts on its first line
+		local success = update_bookmark_annotation(bufnr, existing_bookmark, annotation, end_line)
 		if success then
 			vim.notify("haunt.nvim: Annotation updated", vim.log.levels.INFO)
 		end
 		return success
 	end
 
-	local success = create_and_persist_bookmark(bufnr, filepath, line, annotation)
+	local success = create_and_persist_bookmark(bufnr, filepath, line, annotation, end_line)
 	if success then
 		vim.notify("haunt.nvim: Annotation created", vim.log.levels.INFO)
 	end
@@ -605,7 +594,7 @@ function M.clear()
 	local bufnr = vim.api.nvim_get_current_buf()
 
 	for _, bookmark in ipairs(file_bookmarks) do
-		cleanup_bookmark_visuals(bufnr, bookmark)
+		display.clear_bookmark(bufnr, bookmark)
 	end
 
 	-- Clear from store
@@ -620,6 +609,7 @@ function M.clear()
 				bufnr = bufnr,
 				file = bookmark.file,
 				line = bookmark.line,
+				end_line = bookmark.end_line,
 			})
 		end
 		local count = #file_bookmarks
@@ -683,7 +673,7 @@ function M.clear_all()
 		end
 
 		for _, bookmark in ipairs(file_bookmarks) do
-			cleanup_bookmark_visuals(bufnr, bookmark)
+			display.clear_bookmark(bufnr, bookmark)
 		end
 
 		::continue::
@@ -707,6 +697,7 @@ function M.clear_all()
 					bufnr = bufnr ~= -1 and bufnr or nil,
 					file = bookmark.file,
 					line = bookmark.line,
+					end_line = bookmark.end_line,
 				})
 			end
 		end
@@ -741,6 +732,67 @@ function M.delete_by_id(bookmark_id)
 	---@cast store -nil
 	---@cast hooks -nil
 
+	local bookmark, index = store.find_by_id(bookmark_id)
+	if not bookmark then
+		vim.notify("haunt.nvim: Bookmark not found", vim.log.levels.WARN)
+		return false
+	end
+
+	local bufnr, err = utils.ensure_buffer_for_file(bookmark.file)
+	if not bufnr then
+		vim.notify("haunt.nvim: " .. (err or "unknown error"), vim.log.levels.ERROR)
+		return false
+	end
+
+	display.clear_bookmark(bufnr, bookmark)
+	store.remove_bookmark(bookmark)
+
+	local save_ok = store.save()
+	if not save_ok then
+		store.add_bookmark(bookmark, index)
+		display.render_bookmark(bufnr, bookmark, _annotations_visible)
+		vim.notify("haunt.nvim: Failed to save bookmarks after deletion", vim.log.levels.ERROR)
+		return false
+	end
+
+	hooks.emit_delete({
+		bookmark = bookmark,
+		bufnr = bufnr,
+		file = bookmark.file,
+		line = bookmark.line,
+		end_line = bookmark.end_line,
+	})
+
+	return true
+end
+
+--- Set the annotation of a bookmark by its unique ID.
+---
+--- Edits that exact bookmark without moving the cursor (e.g., from the
+--- picker), so it stays right when several bookmarks start on one line.
+--- Only the text changes; a range keeps its lines. Empty text cancels the
+--- operation.
+---
+---@param bookmark_id string The unique ID of the bookmark to edit
+---@param text string The new annotation text
+---@return boolean success True if the annotation was updated
+---
+---@usage >lua
+---   local bookmarks = require('haunt.api').get_bookmarks()
+---   if #bookmarks > 0 then
+---     require('haunt.api').annotate_by_id(bookmarks[1].id, "revisit this")
+---   end
+--- <
+function M.annotate_by_id(bookmark_id, text)
+	ensure_modules()
+	---@cast store -nil
+
+	require("haunt")._ensure_initialized()
+
+	if text == "" then
+		return false
+	end
+
 	local bookmark = store.find_by_id(bookmark_id)
 	if not bookmark then
 		vim.notify("haunt.nvim: Bookmark not found", vim.log.levels.WARN)
@@ -753,25 +805,11 @@ function M.delete_by_id(bookmark_id)
 		return false
 	end
 
-	cleanup_bookmark_visuals(bufnr, bookmark)
-	store.remove_bookmark(bookmark)
-
-	local save_ok = store.save()
-	if not save_ok then
-		store.add_bookmark(bookmark)
-		recreate_bookmark_visuals(bufnr, bookmark)
-		vim.notify("haunt.nvim: Failed to save bookmarks after deletion", vim.log.levels.ERROR)
-		return false
+	local success = update_bookmark_annotation(bufnr, bookmark, text)
+	if success then
+		vim.notify("haunt.nvim: Annotation updated", vim.log.levels.INFO)
 	end
-
-	hooks.emit_delete({
-		bookmark = bookmark,
-		bufnr = bufnr,
-		file = bookmark.file,
-		line = bookmark.line,
-	})
-
-	return true
+	return success
 end
 
 ---@private
@@ -1094,6 +1132,7 @@ function M.refresh_above_annotations()
 		return
 	end
 
+	-- Synced, so each bookmark.line is where its extmark sits now
 	local bookmarks = store.get_all_raw()
 	for _, bookmark in ipairs(bookmarks) do
 		if not bookmark.note or not bookmark.annotation_extmark_id then
@@ -1105,26 +1144,11 @@ function M.refresh_above_annotations()
 			goto continue
 		end
 
-		local current_line = nil
-		if bookmark.extmark_id then
-			current_line = display.get_extmark_line(bufnr, bookmark.extmark_id)
-		end
-		if not current_line then
-			current_line = bookmark.line
-		end
-
-		local line_count = vim.api.nvim_buf_line_count(bufnr)
-		if current_line < 1 or current_line > line_count then
+		if bookmark.line > vim.api.nvim_buf_line_count(bufnr) then
 			goto continue
 		end
 
-		display.hide_annotation(bufnr, bookmark.annotation_extmark_id)
-		local ok, extmark_id = pcall(display.show_annotation, bufnr, current_line, bookmark.note)
-		if ok then
-			bookmark.annotation_extmark_id = extmark_id
-		else
-			bookmark.annotation_extmark_id = nil
-		end
+		display.render_note(bufnr, bookmark)
 
 		::continue::
 	end
@@ -1133,8 +1157,10 @@ end
 function M._reset_for_testing()
 	ensure_modules()
 	---@cast store -nil
+	---@cast display -nil
 	store._reset_for_testing()
 	_annotations_visible = true
+	display.set_rails_hidden(false)
 	_absolute_notified = false
 end
 

@@ -35,48 +35,6 @@ local function ensure_modules()
 	end
 end
 
---- Restore visual elements (extmarks, signs, annotations) for a bookmark in a loaded buffer
---- This is called when loading bookmarks to recreate visual state
----@param bufnr number Buffer number
----@param bookmark Bookmark The bookmark to restore
----@param annotations_visible boolean Whether annotations should be displayed
-local function restore_bookmark_display(bufnr, bookmark, annotations_visible)
-	ensure_modules()
-	---@cast display -nil
-
-	if not vim.api.nvim_buf_is_valid(bufnr) then
-		return
-	end
-
-	-- Clean up old extmark if it exists to prevent orphaning
-	if bookmark.extmark_id then
-		display.delete_bookmark_mark(bufnr, bookmark.extmark_id)
-		display.unplace_sign(bufnr, bookmark.extmark_id)
-	end
-
-	-- Clean up old annotation extmark if it exists
-	if bookmark.annotation_extmark_id then
-		display.hide_annotation(bufnr, bookmark.annotation_extmark_id)
-	end
-
-	-- Create extmark for line tracking
-	local extmark_id = display.set_bookmark_mark(bufnr, bookmark)
-	if not extmark_id then
-		return
-	end
-
-	bookmark.extmark_id = extmark_id
-
-	-- Place sign
-	display.place_sign(bufnr, bookmark.line, extmark_id)
-
-	-- Show annotation if it exists and global visibility is enabled
-	if bookmark.note and annotations_visible then
-		local annotation_extmark_id = display.show_annotation(bufnr, bookmark.line, bookmark.note)
-		bookmark.annotation_extmark_id = annotation_extmark_id
-	end
-end
-
 --- Restore bookmark visuals for a specific buffer.
 ---
 --- This is called automatically when buffers are opened. You typically
@@ -135,11 +93,19 @@ function M.restore_buffer_bookmarks(bufnr, annotations_visible)
 	-- Restore visual elements for each bookmark
 	local success = true
 	for _, bookmark in ipairs(buffer_bookmarks) do
+		-- The namespace is empty here, so any ids a bookmark still holds are
+		-- stale. A reloaded buffer reuses ids from 1, and clearing by a stale
+		-- id would delete another bookmark's fresh extmark.
+		bookmark.extmark_id = nil
+		bookmark.annotation_extmark_id = nil
+
 		-- Use pcall to handle race conditions where buffer becomes invalid
-		local ok, err = pcall(restore_bookmark_display, bufnr, bookmark, annotations_visible)
-		if ok then
+		local ok, rendered = pcall(display.render_bookmark, bufnr, bookmark, annotations_visible)
+		if ok and rendered then
 			goto continue
 		end
+
+		local err = ok and "could not create extmark" or rendered
 
 		-- Log at DEBUG level - this is expected in race conditions
 		vim.notify(

@@ -7,11 +7,18 @@
 ---@field hide_annotation fun(bufnr: number, extmark_id: number): boolean
 ---@field set_bookmark_mark fun(bufnr: number, bookmark: Bookmark): number|nil
 ---@field get_extmark_line fun(bufnr: number, extmark_id: number): number|nil
+---@field get_extmark_range fun(bufnr: number, extmark_id: number): number|nil, number|nil
 ---@field delete_bookmark_mark fun(bufnr: number, extmark_id: number)
 ---@field clear_buffer_marks fun(bufnr: number)
 ---@field clear_buffer_signs fun(bufnr: number): boolean
 ---@field place_sign fun(bufnr: number, line: number, sign_id: number)
 ---@field unplace_sign fun(bufnr: number, sign_id: number)
+---@field render_note fun(bufnr: number, bookmark: Bookmark): number|nil
+---@field clear_note fun(bufnr: number, bookmark: Bookmark)
+---@field render_bookmark fun(bufnr: number, bookmark: Bookmark, show_note: boolean): boolean
+---@field clear_bookmark fun(bufnr: number, bookmark: Bookmark)
+---@field refresh_rails fun(bufnr: number)
+---@field set_rails_hidden fun(hidden: boolean)
 
 ---@type DisplayModule
 ---@diagnostic disable-next-line: missing-fields
@@ -33,8 +40,8 @@ local function is_valid_buffer(bufnr)
 end
 
 --- Define custom highlight groups for haunt
---- Creates HauntAnnotation highlight group with sensible defaults
---- Users can override this by defining the highlight group themselves
+--- Creates HauntAnnotation, HauntAnnotationBorder and HauntRange with sensible defaults
+--- Users can override these by defining the highlight groups themselves
 local function define_highlights()
 	local existing = vim.api.nvim_get_hl(0, { name = "HauntAnnotation" })
 	if vim.tbl_isempty(existing) then
@@ -44,6 +51,13 @@ local function define_highlights()
 	local existing_border = vim.api.nvim_get_hl(0, { name = "HauntAnnotationBorder" })
 	if vim.tbl_isempty(existing_border) then
 		vim.api.nvim_set_hl(0, "HauntAnnotationBorder", { link = "FloatBorder" })
+	end
+
+	-- The rail continues the range's head sign, so it matches its colour
+	local existing_range = vim.api.nvim_get_hl(0, { name = "HauntRange" })
+	if vim.tbl_isempty(existing_range) then
+		local sign_hl = require("haunt.config").get().sign_hl or "DiagnosticInfo"
+		vim.api.nvim_set_hl(0, "HauntRange", { link = sign_hl })
 	end
 end
 
@@ -58,7 +72,7 @@ local function ensure_highlights_defined()
 	vim.api.nvim_create_autocmd("ColorScheme", {
 		group = vim.api.nvim_create_augroup("haunt_highlights", { clear = true }),
 		callback = define_highlights,
-		desc = "Re-apply HauntAnnotation highlight after colorscheme change",
+		desc = "Re-apply haunt highlights after colorscheme change",
 	})
 end
 
@@ -419,9 +433,20 @@ function M.set_bookmark_mark(bufnr, bookmark)
 	-- position (e.g. `O` to open a line above), the extmark moves down to
 	-- track the original line's content rather than left-anchoring and
 	-- sticking to the newly inserted line. See issue #72.
-	local ok, extmark_id = pcall(vim.api.nvim_buf_set_extmark, bufnr, M.get_namespace(), line, 0, {
-		right_gravity = true,
-	})
+	local opts = { right_gravity = true }
+
+	-- Range annotations end at column 0 of the line *after* the range, so
+	-- `dd` on the last line shrinks the range instead of letting the end
+	-- creep onto the next line. end_right_gravity=false keeps `o` on the
+	-- last line from absorbing the new line. end_row == line_count is
+	-- valid for a range that ends on the final line.
+	if bookmark.end_line ~= nil then
+		opts.end_row = math.min(bookmark.end_line, line_count)
+		opts.end_col = 0
+		opts.end_right_gravity = false
+	end
+
+	local ok, extmark_id = pcall(vim.api.nvim_buf_set_extmark, bufnr, M.get_namespace(), line, 0, opts)
 
 	if not ok then
 		vim.notify(
@@ -441,7 +466,6 @@ end
 ---@param extmark_id number The extmark ID to query
 ---@return number|nil line The current 1-based line number, or nil if extmark not found
 function M.get_extmark_line(bufnr, extmark_id)
-	-- Validate inputs
 	if not is_valid_buffer(bufnr) then
 		vim.notify("haunt.nvim: get_extmark_line: invalid buffer number", vim.log.levels.ERROR)
 		return nil
@@ -452,21 +476,46 @@ function M.get_extmark_line(bufnr, extmark_id)
 		return nil
 	end
 
-	-- Query extmark position
-	local ok, pos = pcall(vim.api.nvim_buf_get_extmark_by_id, bufnr, M.get_namespace(), extmark_id, {})
+	return (M.get_extmark_range(bufnr, extmark_id))
+end
 
-	if not ok then
-		-- Extmark not found or other error
-		return nil
+--- Get the current line range for an extmark
+--- For a range extmark (see set_bookmark_mark), the end sits at column 0 of the
+--- line after the range; an end anywhere else (e.g. after `J` joins the last
+--- line into the next) still counts its own line. A range that no longer spans
+--- more than one line (e.g. every line was deleted) reports no end.
+---@param bufnr number Buffer number where the extmark is located
+---@param extmark_id number The extmark ID to query
+---@return number|nil start_line The current 1-based first line, or nil if extmark not found
+---@return number|nil end_line The current 1-based last line, or nil unless it is past the start
+function M.get_extmark_range(bufnr, extmark_id)
+	if not is_valid_buffer(bufnr) or type(extmark_id) ~= "number" then
+		return nil, nil
 	end
 
-	-- pos is a tuple {row, col} where row is 0-indexed
-	-- Convert to 1-based line number
-	if type(pos) == "table" and type(pos[1]) == "number" then
-		return pos[1] + 1
+	local ok, pos = pcall(vim.api.nvim_buf_get_extmark_by_id, bufnr, M.get_namespace(), extmark_id, { details = true })
+	if not ok or type(pos) ~= "table" or type(pos[1]) ~= "number" then
+		return nil, nil
 	end
 
-	return nil
+	local start_line = pos[1] + 1
+	local details = pos[3]
+	if type(details) ~= "table" or type(details.end_row) ~= "number" then
+		return start_line, nil
+	end
+
+	-- end_row is 0-based; at column 0 it is exclusive, which makes it the
+	-- 1-based last line as-is.
+	local end_line = details.end_row
+	if (details.end_col or 0) > 0 then
+		end_line = end_line + 1
+	end
+
+	if end_line <= start_line then
+		return start_line, nil
+	end
+
+	return start_line, end_line
 end
 
 --- Delete a bookmark extmark
@@ -500,6 +549,300 @@ function M.delete_bookmark_mark(bufnr, extmark_id)
 	return true
 end
 
+---@class HauntRailState
+---@field ranges table<number, true> Tracking extmark IDs of the buffer's range bookmarks
+---@field spans {[1]: number, [2]: number}[] 1-based first and last line of each range, as of the last refresh
+---@field marks number[] Extmark IDs of the rail signs drawn now
+---@field cfg HauntRangeConfig The range config the rail was last drawn with
+---@field shown string|nil Which spans the rail shows now, for reveal = "cursor"
+
+--- Rail state per buffer. A range keeps one tracking extmark; its rail is a
+--- sign extmark per covered line, so the rails are redrawn from the spans.
+---@type table<number, HauntRailState>
+local _rails = {}
+
+--- True while all annotations are toggled off, which hides every rail.
+---@type boolean
+local _rails_hidden = false
+
+--- Remove the rail signs drawn in a buffer.
+---@param bufnr number Buffer number
+---@param state HauntRailState
+local function erase_rails(bufnr, state)
+	local ns = M.get_namespace()
+	for _, id in ipairs(state.marks) do
+		pcall(vim.api.nvim_buf_del_extmark, bufnr, ns, id)
+	end
+	state.marks = {}
+end
+
+--- The cached spans the rail shows now. With reveal = "cursor" that is only
+--- the ranges holding the cursor, and none while the buffer isn't current.
+---@param bufnr number Buffer number
+---@param state HauntRailState
+---@param leaving? boolean True while the cursor is leaving the buffer
+---@return {[1]: number, [2]: number}[] spans
+---@return string key Identifies the returned spans, to skip redundant redraws
+local function visible_spans(bufnr, state, leaving)
+	if _rails_hidden then
+		return {}, "hidden"
+	end
+	if state.cfg.reveal ~= "cursor" then
+		return state.spans, "all"
+	end
+	if leaving or vim.api.nvim_get_current_buf() ~= bufnr then
+		return {}, ""
+	end
+
+	local line = vim.api.nvim_win_get_cursor(0)[1]
+	local spans, key = {}, {}
+	for i, span in ipairs(state.spans) do
+		if span[1] <= line and line <= span[2] then
+			table.insert(spans, span)
+			table.insert(key, i)
+		end
+	end
+	return spans, table.concat(key, ",")
+end
+
+--- Draw the rail signs for the cached spans, one sign per line.
+--- Where a nested range's last line is also inside an outer range, the outer
+--- range's body glyph wins so its rail stays unbroken.
+---@param bufnr number Buffer number
+---@param state HauntRailState
+---@param leaving? boolean True while the cursor is leaving the buffer
+local function draw_rails(bufnr, state, leaving)
+	erase_rails(bufnr, state)
+	if state.cfg.style ~= "rail" then
+		return
+	end
+
+	local spans, key = visible_spans(bufnr, state, leaving)
+	state.shown = key
+
+	local glyphs = state.cfg.glyphs
+	---@type table<number, string>
+	local rows = {}
+	for _, span in ipairs(spans) do
+		for line = span[1] + 1, span[2] do
+			if line < span[2] then
+				rows[line] = glyphs.body
+			elseif not rows[line] then
+				rows[line] = glyphs.tail
+			end
+		end
+	end
+
+	ensure_highlights_defined()
+	local ns = M.get_namespace()
+	local line_count = vim.api.nvim_buf_line_count(bufnr)
+	for line, glyph in pairs(rows) do
+		if line <= line_count then
+			local ok, id = pcall(vim.api.nvim_buf_set_extmark, bufnr, ns, line - 1, 0, {
+				sign_text = glyph,
+				sign_hl_group = "HauntRange",
+				priority = state.cfg.priority,
+			})
+			if ok then
+				table.insert(state.marks, id)
+			end
+		end
+	end
+end
+
+--- Redraw the rail when the cursor enters or leaves one of the buffer's
+--- ranges. Uses the spans cached at the last refresh, so a cursor move
+--- costs no extmark reads and no store sync.
+---@param bufnr number Buffer number
+---@param leaving? boolean True while the cursor is leaving the buffer
+---@return boolean|nil detach True once the buffer has no rail state
+local function on_cursor(bufnr, leaving)
+	local state = _rails[bufnr]
+	if not state or state.cfg.reveal ~= "cursor" then
+		return true
+	end
+	local _, key = visible_spans(bufnr, state, leaving)
+	if key ~= state.shown then
+		draw_rails(bufnr, state, leaving)
+	end
+end
+
+--- Buffers whose cursor moves reveal the rail.
+---@type table<number, true>
+local _reveal_watched = {}
+
+--- Follow the cursor in a buffer drawn with reveal = "cursor".
+---@param bufnr number Buffer number
+local function watch_cursor(bufnr)
+	if _reveal_watched[bufnr] then
+		return
+	end
+	_reveal_watched[bufnr] = true
+
+	local group = vim.api.nvim_create_augroup("haunt_rail_reveal_" .. bufnr, { clear = true })
+	local function stop()
+		_reveal_watched[bufnr] = nil
+		pcall(vim.api.nvim_del_augroup_by_id, group)
+	end
+
+	vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
+		group = group,
+		buffer = bufnr,
+		callback = function()
+			if on_cursor(bufnr) then
+				stop()
+			end
+		end,
+		desc = "Show a haunt range rail while the cursor is inside it",
+	})
+	-- The window's cursor is put back on this buffer's line only after BufEnter
+	vim.api.nvim_create_autocmd("BufEnter", {
+		group = group,
+		buffer = bufnr,
+		callback = function()
+			vim.schedule(function()
+				if vim.api.nvim_buf_is_valid(bufnr) and on_cursor(bufnr) then
+					stop()
+				end
+			end)
+		end,
+		desc = "Show a haunt range rail on entering a buffer with the cursor inside it",
+	})
+	vim.api.nvim_create_autocmd("BufLeave", {
+		group = group,
+		buffer = bufnr,
+		callback = function()
+			if on_cursor(bufnr, true) then
+				stop()
+			end
+		end,
+		desc = "Hide haunt range rails when leaving the buffer",
+	})
+	vim.api.nvim_create_autocmd("BufUnload", {
+		group = group,
+		buffer = bufnr,
+		callback = stop,
+		desc = "Stop following the cursor for haunt range rails",
+	})
+end
+
+--- Redraw a buffer's rails from where its range extmarks sit now.
+--- Reads only the tracking extmarks, never the store. A range whose lines
+--- were all deleted stays registered, since undo can restore its end.
+---@param bufnr number Buffer number
+function M.refresh_rails(bufnr)
+	local state = _rails[bufnr]
+	if not state then
+		return
+	end
+	if not is_valid_buffer(bufnr) then
+		_rails[bufnr] = nil
+		return
+	end
+
+	state.cfg = config.get().range
+	state.spans = {}
+	for id in pairs(state.ranges) do
+		local start_line, end_line = M.get_extmark_range(bufnr, id)
+		if not start_line then
+			state.ranges[id] = nil
+		elseif end_line then
+			table.insert(state.spans, { start_line, end_line })
+		end
+	end
+
+	if state.cfg.reveal == "cursor" then
+		watch_cursor(bufnr)
+	end
+	draw_rails(bufnr, state)
+end
+
+--- Buffers whose edits redraw the rail, and those with a redraw queued.
+---@type table<number, true>
+local _attached = {}
+---@type table<number, true>
+local _refresh_queued = {}
+
+--- Queue one rail redraw for the next event loop turn, however many edits
+--- land before it. Reading the ranges later also lets undo restore the
+--- tracking extmark's end first.
+---@param bufnr number Buffer number
+local function queue_refresh(bufnr)
+	if _refresh_queued[bufnr] then
+		return
+	end
+	_refresh_queued[bufnr] = true
+	vim.schedule(function()
+		_refresh_queued[bufnr] = nil
+		M.refresh_rails(bufnr)
+	end)
+end
+
+--- Redraw a buffer's rails after every change to its text, undo included.
+--- The tracking extmark follows edits on its own, but the per-line rail
+--- signs don't resize with it. Detaches once the buffer has no ranges.
+---@param bufnr number Buffer number
+local function ensure_attached(bufnr)
+	if _attached[bufnr] then
+		return
+	end
+	_attached[bufnr] = vim.api.nvim_buf_attach(bufnr, false, {
+		on_lines = function()
+			if not _rails[bufnr] then
+				return true
+			end
+			queue_refresh(bufnr)
+		end,
+		on_reload = function()
+			queue_refresh(bufnr)
+		end,
+		on_detach = function()
+			_attached[bufnr] = nil
+			_rails[bufnr] = nil
+		end,
+	}) or nil
+end
+
+--- Hide or show every rail, as all annotations are toggled off or on.
+--- Ranges keep following edits while hidden, so showing them again draws
+--- them where they are now.
+---@param hidden boolean True to hide the rails
+function M.set_rails_hidden(hidden)
+	_rails_hidden = hidden
+	for bufnr in pairs(_rails) do
+		M.refresh_rails(bufnr)
+	end
+end
+
+--- Start drawing the rail for a range's tracking extmark.
+---@param bufnr number Buffer number
+---@param extmark_id number The range's tracking extmark ID
+local function register_range(bufnr, extmark_id)
+	if config.get().range.style == "none" then
+		return
+	end
+	local state = _rails[bufnr]
+	if not state then
+		state = { ranges = {}, spans = {}, marks = {}, cfg = config.get().range }
+		_rails[bufnr] = state
+	end
+	state.ranges[extmark_id] = true
+	ensure_attached(bufnr)
+	M.refresh_rails(bufnr)
+end
+
+--- Stop drawing the rail for a tracking extmark, if it has one.
+---@param bufnr number Buffer number
+---@param extmark_id number The tracking extmark ID
+local function unregister_range(bufnr, extmark_id)
+	local state = _rails[bufnr]
+	if not state or not state.ranges[extmark_id] then
+		return
+	end
+	state.ranges[extmark_id] = nil
+	M.refresh_rails(bufnr)
+end
+
 --- Clear all bookmark extmarks from a buffer
 --- Useful when reloading bookmarks or clearing all bookmarks
 ---@param bufnr number Buffer number to clear extmarks from
@@ -511,8 +854,9 @@ function M.clear_buffer_marks(bufnr)
 		return false
 	end
 
-	-- Clear all extmarks in the namespace for this buffer
+	-- Clear all extmarks in the namespace for this buffer, rails included
 	local ok = pcall(vim.api.nvim_buf_clear_namespace, bufnr, M.get_namespace(), 0, -1)
+	_rails[bufnr] = nil
 
 	if not ok then
 		vim.notify("haunt.nvim: clear_buffer_marks: failed to clear extmarks", vim.log.levels.ERROR)
@@ -553,6 +897,74 @@ function M.clear_buffer_signs(bufnr)
 	end
 
 	vim.fn.sign_unplace(SIGN_GROUP, { buffer = bufnr })
+	return true
+end
+
+--- Remove a bookmark's annotation, if it has one
+---@param bufnr number Buffer number
+---@param bookmark Bookmark The bookmark whose annotation to remove
+function M.clear_note(bufnr, bookmark)
+	if bookmark.annotation_extmark_id then
+		M.hide_annotation(bufnr, bookmark.annotation_extmark_id)
+		bookmark.annotation_extmark_id = nil
+	end
+end
+
+--- Draw a bookmark's annotation on bookmark.line, replacing any it already has
+--- Does nothing beyond clearing when the bookmark has no note.
+---@param bufnr number Buffer number
+---@param bookmark Bookmark The bookmark whose annotation to draw
+---@return number|nil extmark_id The annotation extmark ID, or nil if nothing was drawn
+function M.render_note(bufnr, bookmark)
+	M.clear_note(bufnr, bookmark)
+	if not bookmark.note then
+		return nil
+	end
+
+	local ok, extmark_id = pcall(M.show_annotation, bufnr, bookmark.line, bookmark.note)
+	bookmark.annotation_extmark_id = ok and extmark_id or nil
+	return bookmark.annotation_extmark_id
+end
+
+--- Remove every visual a bookmark has: tracking extmark, sign, rail and annotation
+---@param bufnr number Buffer number
+---@param bookmark Bookmark The bookmark whose visuals to remove
+function M.clear_bookmark(bufnr, bookmark)
+	M.clear_note(bufnr, bookmark)
+	if bookmark.extmark_id then
+		M.delete_bookmark_mark(bufnr, bookmark.extmark_id)
+		M.unplace_sign(bufnr, bookmark.extmark_id)
+		unregister_range(bufnr, bookmark.extmark_id)
+		bookmark.extmark_id = nil
+	end
+end
+
+--- Draw a bookmark from scratch: tracking extmark, sign, rail and, optionally, annotation
+--- Clears whatever the bookmark drew before, so it is safe to call again.
+---@param bufnr number Buffer number
+---@param bookmark Bookmark The bookmark to draw. Its extmark IDs are reassigned.
+---@param show_note boolean Whether to draw the annotation too
+---@return boolean success False if the tracking extmark could not be created
+function M.render_bookmark(bufnr, bookmark, show_note)
+	M.clear_bookmark(bufnr, bookmark)
+
+	local extmark_id = M.set_bookmark_mark(bufnr, bookmark)
+	if not extmark_id then
+		return false
+	end
+	bookmark.extmark_id = extmark_id
+
+	-- The sign reuses the tracking extmark's ID
+	M.place_sign(bufnr, bookmark.line, extmark_id)
+
+	if bookmark.end_line then
+		register_range(bufnr, extmark_id)
+	end
+
+	if show_note then
+		M.render_note(bufnr, bookmark)
+	end
+
 	return true
 end
 

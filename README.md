@@ -109,6 +109,12 @@ return {
       delete = { key = "d", mode = { "n" }, fzf_key = "ctrl-x" },
       edit_annotation = { key = "a", mode = { "n" }, fzf_key = "ctrl-e" },
     },
+    range = { -- how a range annotation is drawn in the sign column
+      style = "rail", -- or "none"
+      reveal = "always", -- or "cursor": only while the cursor is inside it
+      glyphs = { body = "│", tail = "╰" },
+      priority = 5, -- below gitsigns (6), so git status stays visible
+    },
   },
   -- recommended keymaps, with a helpful prefix alias
   init = function()
@@ -118,8 +124,8 @@ return {
     local prefix = "<leader>h"
 
     -- annotations
-    map("n", prefix .. "a", function()
-      haunt.annotate()
+    map({ "n", "x" }, prefix .. "a", function()
+      haunt.annotate() -- in Visual mode, annotates the selected lines
     end, { desc = "Annotate" })
 
     map("n", prefix .. "t", function()
@@ -188,6 +194,42 @@ Set `virt_text_pos = "above"` to display annotations in a bordered box above the
 
 </details>
 
+### Range Annotations
+
+<details>
+  <summary>Click to expand</summary>
+
+Call `annotate()` from Visual mode, or run `:'<,'>HauntAnnotate [text]`, to annotate several lines at once.
+Every Visual mode (`v`, `V`, `<C-v>`) is treated as linewise. The bookmark sits on the first line and saves an `end_line`.
+
+Ranges can nest and overlap. In short:
+
+- `annotate()` edits the bookmark that _starts_ on the cursor line, otherwise it creates a new one, even inside a range
+- Reselect from a range's first line and annotate to resize it. A one-line selection turns it back into a single line
+- `delete()` and `toggle_annotation()` use the bookmark starting on the line, else the innermost (smallest) range containing it
+- When several bookmarks start on one line: single line first, then the smaller range, then the older one
+
+See [docs/visual-annotations/priority.md](docs/visual-annotations/priority.md) for the full table.
+
+The `range` options control the sign column:
+
+- `style` — `"rail"` (default) draws `glyphs.body` down the range and `glyphs.tail` on its last line; `"none"` draws only the sign
+- `reveal` — `"always"` (default), or `"cursor"` to draw the rail only while the cursor is inside the range
+- `glyphs` — `{ body = "│", tail = "╰" }`, at most two cells each
+- `priority` — sign priority of the rail (default `5`, below gitsigns' `6`)
+
+The rail uses the `HauntRange` highlight, which links to your `sign_hl` unless you define it.
+Rails hide with the annotations when you call `toggle_all_lines()`.
+
+Ranges show up everywhere a bookmark does:
+
+- Quickfix entries set `end_lnum`
+- Snacks and Telescope label them `path:45–48`; fzf-lua adds an `L45–48` token after `path:line:col`
+- `sidekick` and `yank_locations()` write `:L45-L48`
+- Hook payloads carry `end_line` (nil for a single line); `on_update` adds `old_end_line` and `new_end_line`
+
+</details>
+
 ## Usage
 
 ### API
@@ -207,6 +249,12 @@ local haunt_sk = require("haunt.sidekick")
 -- Annotate the current line with a ghost text annotation,
 -- or edit the annotation if it already exists
 haunt.annotate()
+
+-- Annotate a line range (Visual mode uses the selection)
+haunt.annotate("extract into a helper", { line1 = 40, line2 = 52 })
+
+-- Set the annotation of a bookmark by id, without moving the cursor
+haunt.annotate_by_id(haunt.get_bookmarks()[1].id, "revisit this")
 
 -- Toggle visibility of the current annotation
 haunt.toggle_annotation()
@@ -237,7 +285,7 @@ haunt_picker.show({ prompt = "Bookmarks> " })         -- fzf-lua options
 
 -- Get bookmark locations formatted for sidekick.nvim.
 -- Returns bookmarks in sidekick-compatible format:
--- `- @/{path} :L{line} - "{note}"`
+-- `- @/{path} :L{line} - "{note}"`, or `:L{line}-L{end_line}` for a range
 -- see :h haunt-sidekick for more info, and the sidekick section below
 haunt_sk.get_locations()
 haunt_sk.get_locations({current_buffer = true})
@@ -255,7 +303,7 @@ haunt.change_data_dir(nil) -- reset to default
 
 Or you can use the user commands:
 
-`HauntAnnotate`
+`[range]HauntAnnotate [text]`
 
 `HauntClear`
 
