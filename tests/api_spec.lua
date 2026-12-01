@@ -1618,4 +1618,72 @@ describe("haunt.api", function()
 			assert.are.equal(6, items[2].lnum)
 		end)
 	end)
+
+	describe("quickfix ranges", function()
+		local bufnr, test_file
+
+		before_each(function()
+			bufnr, test_file = helpers.create_test_buffer({ "a", "b", "c", "d", "e", "f" })
+		end)
+
+		after_each(function()
+			vim.fn.setqflist({}, "r")
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("sets end_lnum on a range and leaves a single line alone", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_win_set_cursor(0, { 6, 0 })
+			api.annotate("single")
+
+			assert.is_true(api.to_quickfix())
+
+			local items = vim.fn.getqflist()
+			assert.are.equal(2, #items)
+			assert.are.equal(2, items[1].lnum)
+			assert.are.equal(4, items[1].end_lnum)
+			assert.are.equal(6, items[2].lnum)
+			assert.are.equal(0, items[2].end_lnum)
+		end)
+
+		it("reports the end after lines are inserted inside the range", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_buf_set_lines(bufnr, 2, 2, false, { "new" })
+
+			local items = require("haunt.store").get_quickfix_items()
+			assert.are.equal(2, items[1].lnum)
+			assert.are.equal(5, items[1].end_lnum)
+		end)
+	end)
+
+	describe("yank_locations ranges", function()
+		local bufnr, test_file, original_setreg, yanked
+
+		before_each(function()
+			bufnr, test_file = helpers.create_test_buffer({ "a", "b", "c", "d", "e", "f" })
+			original_setreg = vim.fn.setreg
+			yanked = {}
+			vim.fn.setreg = function(reg, value)
+				yanked[reg] = value
+			end
+		end)
+
+		after_each(function()
+			vim.fn.setreg = original_setreg
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("copies a range as :L2-L4 and a single line as :L6", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_win_set_cursor(0, { 6, 0 })
+			api.annotate("single")
+
+			assert.is_true(api.yank_locations())
+
+			local lines = vim.split(yanked["+"], "\n")
+			assert.are.equal(2, #lines)
+			assert.truthy(vim.endswith(lines[1], ' :L2-L4 - "block"'))
+			assert.truthy(vim.endswith(lines[2], ' :L6 - "single"'))
+		end)
+	end)
 end)
