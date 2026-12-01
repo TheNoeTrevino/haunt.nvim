@@ -1030,6 +1030,19 @@ describe("haunt.api", function()
 			end)
 		end
 
+		--- The rail signs in the buffer, keyed by 1-based line.
+		---@return table<number, string> rows
+		local function rail()
+			local rows = {}
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			for _, mark in ipairs(marks) do
+				if mark[4].sign_text then
+					rows[mark[2] + 1] = vim.trim(mark[4].sign_text)
+				end
+			end
+			return rows
+		end
+
 		before_each(function()
 			local lines = {}
 			for i = 1, 90 do
@@ -1097,6 +1110,12 @@ describe("haunt.api", function()
 			local start_line, end_line = display.get_extmark_range(bufnr, range.extmark_id)
 			assert.are.equal(70, start_line)
 			assert.are.equal(85, end_line)
+
+			-- The rail is redrawn to the new end
+			local rows = rail()
+			assert.are.equal("│", rows[80])
+			assert.are.equal("╰", rows[85])
+			assert.is_nil(rows[86])
 		end)
 
 		it("visual annotate on 72-78 creates a range 72-78", function()
@@ -1167,6 +1186,7 @@ describe("haunt.api", function()
 			local range = by_note("range")
 			assert.are.equal(70, range.line)
 			assert.is_nil(range.end_line)
+			assert.are.same({}, rail(), "a single has no rail")
 		end)
 
 		it("keeps undo restoring a range after its note is edited", function()
@@ -1253,6 +1273,285 @@ describe("haunt.api", function()
 		end)
 	end)
 
+	describe("range rail", function()
+		local bufnr, test_file
+
+		--- The rail signs in the buffer, keyed by 1-based line.
+		---@return table<number, string> rows
+		local function rail()
+			local rows = {}
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			for _, mark in ipairs(marks) do
+				if mark[4].sign_text then
+					rows[mark[2] + 1] = vim.trim(mark[4].sign_text)
+				end
+			end
+			return rows
+		end
+
+		before_each(function()
+			local lines = {}
+			for i = 1, 12 do
+				lines[i] = "line " .. i
+			end
+			bufnr, test_file = helpers.create_test_buffer(lines)
+			api.annotate("range", { line1 = 5, line2 = 8 })
+			vim.api.nvim_win_set_cursor(0, { 7, 0 })
+			api.annotate("single")
+		end)
+
+		after_each(function()
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("draws the rail when a range is created", function()
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("delete on a covered line removes the rail", function()
+			vim.api.nvim_win_set_cursor(0, { 6, 0 })
+			assert.is_true(api.delete())
+			assert.are.same({}, rail())
+		end)
+
+		it("delete of the nested single keeps the rail", function()
+			vim.api.nvim_win_set_cursor(0, { 7, 0 })
+			assert.is_true(api.delete())
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("delete_by_id removes the rail", function()
+			local range = vim.iter(api.get_bookmarks()):find(function(bookmark)
+				return bookmark.note == "range"
+			end)
+			assert.is_true(api.delete_by_id(range.id))
+			assert.are.same({}, rail())
+		end)
+
+		it("clear removes the rail", function()
+			assert.is_true(api.clear())
+			assert.are.same({}, rail())
+		end)
+
+		it("clear_all removes the rail", function()
+			local original_confirm = vim.fn.confirm
+			vim.fn.confirm = function()
+				return 1
+			end
+			local ok = api.clear_all()
+			vim.fn.confirm = original_confirm
+
+			assert.is_true(ok)
+			assert.are.same({}, rail())
+		end)
+
+		--- Let the queued rail redraw run: it was scheduled before this callback.
+		local function settle()
+			local done = false
+			vim.schedule(function()
+				done = true
+			end)
+			vim.wait(1000, function()
+				return done
+			end)
+		end
+
+		--- Edit in normal mode as its own undo step, then let the rail redraw.
+		---@param line number 1-based cursor line
+		---@param keys string Normal mode keys
+		local function edit(line, keys)
+			vim.cmd("let &undolevels = &undolevels")
+			vim.api.nvim_win_set_cursor(0, { line, 0 })
+			vim.cmd("normal! " .. keys)
+			settle()
+		end
+
+		it("grows the rail when a line is opened inside the range", function()
+			edit(6, "onew")
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "│", [9] = "╰" }, rail())
+		end)
+
+		it("does not grow the rail when a line is opened below its last line", function()
+			edit(8, "onew")
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("shrinks the rail when a covered line is deleted", function()
+			edit(6, "dd")
+			assert.are.same({ [6] = "│", [7] = "╰" }, rail())
+		end)
+
+		it("shrinks the rail when the last line is deleted", function()
+			edit(8, "dd")
+			assert.are.same({ [6] = "│", [7] = "╰" }, rail())
+		end)
+
+		it("moves the rail with lines added above the range", function()
+			edit(1, "Onew")
+			assert.are.same({ [7] = "│", [8] = "│", [9] = "╰" }, rail())
+		end)
+
+		it("restores the rail on undo after dd inside the range", function()
+			edit(6, "dd")
+			edit(6, "u")
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("restores the rail on undo after every covered line is deleted", function()
+			edit(5, "4dd")
+			assert.are.same({}, rail())
+			edit(5, "u")
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("keeps a range ending on the final line correct when that line is deleted", function()
+			api.annotate("to the end", { line1 = 10, line2 = 12 })
+			edit(12, "dd")
+			local rows = rail()
+			assert.are.equal("╰", rows[11])
+			assert.is_nil(rows[12])
+		end)
+
+		it("draws the rail once for several edits in one turn", function()
+			vim.api.nvim_buf_set_lines(bufnr, 5, 5, false, { "a" })
+			vim.api.nvim_buf_set_lines(bufnr, 5, 5, false, { "b" })
+			settle()
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "│", [9] = "│", [10] = "╰" }, rail())
+		end)
+
+		it("hiding all annotations hides the rail", function()
+			assert.is_false(api.toggle_all_lines())
+			assert.are.same({}, rail())
+		end)
+
+		it("hides the rail of a range without a note", function()
+			local bare = require("haunt.persistence").create_bookmark(test_file, 10, nil, 11)
+			display.render_bookmark(bufnr, bare, false)
+			api.toggle_all_lines()
+			assert.are.same({}, rail())
+		end)
+
+		it("showing all annotations again redraws the rail", function()
+			api.toggle_all_lines()
+			assert.is_true(api.toggle_all_lines())
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("keeps the rail hidden through edits and shows it where the range is now", function()
+			api.toggle_all_lines()
+			edit(6, "dd")
+			assert.are.same({}, rail())
+
+			api.toggle_all_lines()
+			assert.are.same({ [6] = "│", [7] = "╰" }, rail())
+		end)
+
+		it("keeps the rail hidden through a reload", function()
+			api.toggle_all_lines()
+			api.reload()
+			assert.are.same({}, rail())
+		end)
+
+		it("reload draws the rail again on the restored buffer", function()
+			api.reload()
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+	end)
+
+	describe("range rail with reveal = cursor", function()
+		local bufnr, test_file
+
+		--- The rail signs in the buffer, keyed by 1-based line.
+		---@return table<number, string> rows
+		local function rail()
+			local rows = {}
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			for _, mark in ipairs(marks) do
+				if mark[4].sign_text then
+					rows[mark[2] + 1] = vim.trim(mark[4].sign_text)
+				end
+			end
+			return rows
+		end
+
+		--- Let queued rail redraws run: they were scheduled before this callback.
+		local function settle()
+			local done = false
+			vim.schedule(function()
+				done = true
+			end)
+			vim.wait(1000, function()
+				return done
+			end)
+		end
+
+		--- Put the cursor on a line and fire CursorMoved, as the main loop would.
+		---@param line number 1-based line
+		local function move_to(line)
+			vim.api.nvim_win_set_cursor(0, { line, 0 })
+			vim.api.nvim_exec_autocmds("CursorMoved", { buffer = bufnr })
+		end
+
+		before_each(function()
+			require("haunt.config").setup({ range = { reveal = "cursor" } })
+			local lines = {}
+			for i = 1, 12 do
+				lines[i] = "line " .. i
+			end
+			bufnr, test_file = helpers.create_test_buffer(lines)
+			api.annotate("range", { line1 = 5, line2 = 8 })
+			api.annotate("other", { line1 = 10, line2 = 11 })
+		end)
+
+		after_each(function()
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("hides the rail while the cursor is outside every range", function()
+			move_to(2)
+			assert.are.same({}, rail())
+		end)
+
+		it("shows only the rail of the range holding the cursor", function()
+			move_to(7)
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+			move_to(10)
+			assert.are.same({ [11] = "╰" }, rail())
+		end)
+
+		it("counts the first line of a range as inside it", function()
+			move_to(5)
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+		end)
+
+		it("hides the rail again when the cursor leaves the range", function()
+			move_to(7)
+			move_to(9)
+			assert.are.same({}, rail())
+		end)
+
+		it("hides the rail when leaving the buffer and shows it on return", function()
+			move_to(7)
+			local other = vim.api.nvim_create_buf(true, true)
+			vim.api.nvim_set_current_buf(other)
+			assert.are.same({}, rail())
+
+			vim.api.nvim_set_current_buf(bufnr)
+			settle()
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "╰" }, rail())
+			vim.api.nvim_buf_delete(other, { force = true })
+		end)
+
+		it("follows the range after an edit", function()
+			move_to(6)
+			vim.cmd("normal! dd")
+			settle()
+			assert.are.same({ [6] = "│", [7] = "╰" }, rail())
+			move_to(8)
+			assert.are.same({}, rail())
+		end)
+	end)
+
 	-- Regression: issue #99. Same stale-line class as #92, but on the quickfix
 	-- path: get_quickfix_items read the module-level bookmarks table directly
 	-- instead of going through get_bookmarks(), so it never synced from
@@ -1317,6 +1616,74 @@ describe("haunt.api", function()
 			assert.is_true(items[1].lnum < items[2].lnum, "items must be sorted by current line")
 			assert.are.equal(3, items[1].lnum)
 			assert.are.equal(6, items[2].lnum)
+		end)
+	end)
+
+	describe("quickfix ranges", function()
+		local bufnr, test_file
+
+		before_each(function()
+			bufnr, test_file = helpers.create_test_buffer({ "a", "b", "c", "d", "e", "f" })
+		end)
+
+		after_each(function()
+			vim.fn.setqflist({}, "r")
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("sets end_lnum on a range and leaves a single line alone", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_win_set_cursor(0, { 6, 0 })
+			api.annotate("single")
+
+			assert.is_true(api.to_quickfix())
+
+			local items = vim.fn.getqflist()
+			assert.are.equal(2, #items)
+			assert.are.equal(2, items[1].lnum)
+			assert.are.equal(4, items[1].end_lnum)
+			assert.are.equal(6, items[2].lnum)
+			assert.are.equal(0, items[2].end_lnum)
+		end)
+
+		it("reports the end after lines are inserted inside the range", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_buf_set_lines(bufnr, 2, 2, false, { "new" })
+
+			local items = require("haunt.store").get_quickfix_items()
+			assert.are.equal(2, items[1].lnum)
+			assert.are.equal(5, items[1].end_lnum)
+		end)
+	end)
+
+	describe("yank_locations ranges", function()
+		local bufnr, test_file, original_setreg, yanked
+
+		before_each(function()
+			bufnr, test_file = helpers.create_test_buffer({ "a", "b", "c", "d", "e", "f" })
+			original_setreg = vim.fn.setreg
+			yanked = {}
+			vim.fn.setreg = function(reg, value)
+				yanked[reg] = value
+			end
+		end)
+
+		after_each(function()
+			vim.fn.setreg = original_setreg
+			helpers.cleanup_buffer(bufnr, test_file)
+		end)
+
+		it("copies a range as :L2-L4 and a single line as :L6", function()
+			api.annotate("block", { line1 = 2, line2 = 4 })
+			vim.api.nvim_win_set_cursor(0, { 6, 0 })
+			api.annotate("single")
+
+			assert.is_true(api.yank_locations())
+
+			local lines = vim.split(yanked["+"], "\n")
+			assert.are.equal(2, #lines)
+			assert.truthy(vim.endswith(lines[1], ' :L2-L4 - "block"'))
+			assert.truthy(vim.endswith(lines[2], ' :L6 - "single"'))
 		end)
 	end)
 end)
