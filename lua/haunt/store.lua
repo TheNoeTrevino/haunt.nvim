@@ -5,10 +5,11 @@
 ---@field reload fun()
 ---@field save fun(): boolean
 ---@field get_quickfix_items fun(opts?: QuickfixOpts): QuickfixItem[]
----@field find_by_id fun(bookmark_id: string): Bookmark|nil
+---@field find_by_id fun(bookmark_id: string): Bookmark|nil, number|nil
 ---@field get_bookmark_at_line fun(filepath: string, line: number): Bookmark|nil, number|nil
+---@field get_innermost_bookmark fun(filepath: string, line: number): Bookmark|nil, number|nil
 ---@field get_sorted_bookmarks_for_file fun(filepath: string): Bookmark[]
----@field add_bookmark fun(bookmark: Bookmark)
+---@field add_bookmark fun(bookmark: Bookmark, index?: number)
 ---@field remove_bookmark fun(bookmark: Bookmark): boolean
 ---@field remove_bookmark_at_index fun(index: number): Bookmark|nil
 ---@field clear_file_bookmarks fun(filepath: string): Bookmark[]
@@ -30,6 +31,7 @@ local M = {}
 ---@class QuickfixItem
 ---@field filename string
 ---@field lnum integer
+---@field end_lnum? integer Last line of a range annotation; nil for single lines
 ---@field col integer
 ---@field text string
 
@@ -160,32 +162,88 @@ end
 --- Find a bookmark by its ID
 ---@param bookmark_id string The unique ID of the bookmark to find
 ---@return Bookmark|nil bookmark The bookmark if found, nil otherwise
+---@return number|nil index The index of the bookmark in the bookmarks table
 function M.find_by_id(bookmark_id)
-	---@param bookmark Bookmark
-	return vim.iter(synced_bookmarks()):find(function(bookmark)
-		return bookmark.id == bookmark_id
-	end)
+	for i, bookmark in ipairs(synced_bookmarks()) do
+		if bookmark.id == bookmark_id then
+			return bookmark, i
+		end
+	end
+	return nil, nil
 end
 
---- Find a bookmark at a specific line in a file
+---@private
+--- How many lines past its first line a bookmark covers: 0 for a single line.
+---@param bookmark Bookmark
+---@return number span
+local function span_of(bookmark)
+	return (bookmark.end_line or bookmark.line) - bookmark.line
+end
+
+---@private
+--- One synced pass over a file's bookmarks for a line, keeping the best
+--- bookmark that starts on it and the best range that covers it from above.
+--- Edits can stack several bookmarks on one start line, so ties are broken
+--- the same way everywhere: single line before range, then the smaller
+--- range, then the older one (earlier in the array).
 ---@param filepath string Normalized absolute file path
 ---@param line number 1-based line number
----@return Bookmark|nil bookmark The bookmark at the line, or nil if none exists
----@return number|nil index The index of the bookmark in the bookmarks table
-function M.get_bookmark_at_line(filepath, line)
+---@return Bookmark|nil starts_on Best bookmark starting on the line
+---@return number|nil starts_on_index Its index in the bookmarks table
+---@return Bookmark|nil covering Best range starting above the line and containing it
+---@return number|nil covering_index Its index in the bookmarks table
+local function match_line(filepath, line)
 	-- If file has no name, can't have bookmarks
 	if filepath == "" then
-		return nil, nil
+		return nil, nil, nil, nil
 	end
 
-	-- Iterate (index, bookmark) pairs so the index survives the pipeline;
-	-- `find` short-circuits on the first match and returns nil, nil otherwise.
-	---@param bookmark Bookmark
-	local i, found = vim.iter(ipairs(synced_bookmarks())):find(function(_, bookmark)
-		return bookmark.file == filepath and bookmark.line == line
-	end)
+	local start, start_index, start_span = nil, nil, nil
+	local cover, cover_index, cover_span = nil, nil, nil
+	for i, bookmark in ipairs(synced_bookmarks()) do
+		if bookmark.file == filepath then
+			local span = span_of(bookmark)
+			-- Strictly smaller only, so the older bookmark keeps a tie
+			if bookmark.line == line then
+				if not start_span or span < start_span then
+					start, start_index, start_span = bookmark, i, span
+				end
+			elseif bookmark.line < line and bookmark.line + span >= line then
+				if not cover_span or span < cover_span then
+					cover, cover_index, cover_span = bookmark, i, span
+				end
+			end
+		end
+	end
 
-	return found, i
+	return start, start_index, cover, cover_index
+end
+
+--- Find the bookmark that starts on a specific line in a file
+--- When several start there, prefers a single line, then the smaller range,
+--- then the older bookmark.
+---@param filepath string Normalized absolute file path
+---@param line number 1-based line number
+---@return Bookmark|nil bookmark The bookmark starting on the line, or nil if none exists
+---@return number|nil index The index of the bookmark in the bookmarks table
+function M.get_bookmark_at_line(filepath, line)
+	local found, index = match_line(filepath, line)
+	return found, index
+end
+
+--- Find the innermost bookmark covering a line in a file
+--- A bookmark starting on the line wins. Otherwise the smallest range that
+--- contains the line, with ties broken as in `get_bookmark_at_line`.
+---@param filepath string Normalized absolute file path
+---@param line number 1-based line number
+---@return Bookmark|nil bookmark The innermost bookmark, or nil if none covers the line
+---@return number|nil index The index of the bookmark in the bookmarks table
+function M.get_innermost_bookmark(filepath, line)
+	local start, start_index, cover, cover_index = match_line(filepath, line)
+	if start then
+		return start, start_index
+	end
+	return cover, cover_index
 end
 
 --- Get bookmarks for a specific file, sorted by their current line.
@@ -257,6 +315,7 @@ function M.get_quickfix_items(opts)
 			return {
 				filename = bookmark.file, -- absolute path works best for quickfix
 				lnum = bookmark.line,
+				end_lnum = bookmark.end_line,
 				col = 1,
 				text = text,
 			}
@@ -409,10 +468,17 @@ function M.get_loaded_storage_path()
 end
 
 --- Add a bookmark to the store
+--- Appends it, or puts it back at `index` (e.g. when a removal is rolled
+--- back), since array order is the "older" tie-break between bookmarks.
 ---@param bookmark Bookmark The bookmark to add
-function M.add_bookmark(bookmark)
+---@param index? number 1-based position to insert at
+function M.add_bookmark(bookmark, index)
 	ensure_loaded()
-	table.insert(bookmarks, bookmark)
+	if index then
+		table.insert(bookmarks, math.min(index, #bookmarks + 1), bookmark)
+	else
+		table.insert(bookmarks, bookmark)
+	end
 end
 
 --- Remove a bookmark from the store
