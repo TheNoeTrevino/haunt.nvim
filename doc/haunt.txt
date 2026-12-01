@@ -52,6 +52,7 @@ Basic usage: >lua
 
 Or use the provided commands: >vim
   :HauntAnnotate
+  :'<,'>HauntAnnotate    " Annotate a range of lines
   :HauntNext
   :HauntPrev
   :HauntToggle
@@ -77,8 +78,8 @@ Or use the provided commands: >vim
   vim.keymap.set('n', 'mp', function() require('haunt.api').prev() end,
     { desc = "Previous bookmark" })
 
-  -- Annotate bookmark
-  vim.keymap.set('n', 'ma', function() require('haunt.api').annotate() end,
+  -- Annotate bookmark, or the selected lines in Visual mode
+  vim.keymap.set({ 'n', 'x' }, 'ma', function() require('haunt.api').annotate() end,
     { desc = "Annotate bookmark" })
 
   -- Delete bookmark
@@ -95,6 +96,37 @@ Or use the provided commands: >vim
   vim.keymap.set('n', 'ml', function() require('haunt.picker').show() end,
     { desc = "List bookmarks" })
 <
+
+# Range Annotations ~
+                                                              *haunt-ranges*
+
+Call |M.annotate()| from Visual mode, or run
+`:[range]HauntAnnotate [text]`, to annotate several lines. Every Visual
+mode (v, V, CTRL-V) is linewise. The bookmark sits on the first line and
+saves an `end_line`.
+
+Ranges can nest and overlap:
+  - `annotate()` edits the bookmark that starts on the cursor line, else
+    creates one, even inside a range.
+  - Reselect from a range's first line to resize it. One line makes it a
+    single-line bookmark again.
+  - `delete()` and `toggle_annotation()` use the bookmark starting on the
+    line, else the innermost (smallest) range containing it.
+  - Several bookmarks on one start line: single line first, then the
+    smaller range, then the older one.
+Full table: docs/visual-annotations/priority.md in the repository.
+
+The rail in the sign column is set by |HauntRangeConfig| and drawn with
+the `HauntRange` highlight, which links to `sign_hl` unless you define it.
+Rails hide with the annotations on |M.toggle_all_lines()|.
+
+Range-aware outputs:
+  - Quickfix entries set `end_lnum`.
+  - Snacks and Telescope label `path:45–48`; fzf-lua adds `L45–48`
+    after `path:line:col`.
+  - |haunt-sidekick| and `yank_locations()` write `:L45-L48`.
+  - Hook payloads carry `end_line` (nil for a single line); `on_update`
+    adds `old_end_line` and `new_end_line`.
 
 # Persistence ~
                                                          *haunt-persistence*
@@ -313,6 +345,12 @@ Default configuration: ~
   		delete = { key = "d", mode = { "n" }, fzf_key = "ctrl-x" },
   		edit_annotation = { key = "a", mode = { "n" }, fzf_key = "ctrl-e" },
   	},
+  	range = {
+  		style = "rail",
+  		reveal = "always",
+  		glyphs = { body = "│", tail = "╰" },
+  		priority = 5,
+  	},
   }
 <
 Fields ~
@@ -330,6 +368,26 @@ Fields ~
 {picker_opts} `(optional)` `({snacks?: table, telescope?: table, fzf?: table})` Default options for each picker, passed to the picker when it opens, including from `:HauntList` (default: {snacks = {}, telescope = {}, fzf = {}}). Options passed to |haunt-picker|.show() override these
 {picker_keys} `(table<string, table>)` Keybindings for picker actions (default: {delete = {key = 'd', mode = {'n'}, fzf_key = 'ctrl-x'}, edit_annotation = {key = 'a', mode = {'n'}, fzf_key = 'ctrl-e'}}). fzf-lua has no normal mode, so it uses `fzf_key` in place of `key` and `mode`, unless `key` is already an fzf key such as "ctrl-d"
 {per_branch_bookmarks} `(optional)` `(boolean)` Whether bookmarks are scoped per git branch (default: true). When false, bookmarks persist across all branches in the same repository.
+{range} `(optional)` `(HauntRangeConfig)` How range annotations are drawn in the sign column. See |HauntRangeConfig|.
+
+------------------------------------------------------------------------------
+                                                              *HauntRangeConfig*
+
+Sign column drawing for range annotations.
+
+The first line of a range keeps the bookmark sign. With style "rail" the
+lines below it get `glyphs.body` and the last line gets `glyphs.tail`,
+highlighted with `HauntRange`. The rail sits at `priority`, below
+gitsigns (6), so git status on a covered line is never hidden.
+`HauntRange` links to `sign_hl` unless you define it yourself.
+See |haunt-ranges|.
+Class ~
+{HauntRangeConfig}
+Fields ~
+{style} `(optional)` "`(rail)`"|"none" How to draw the lines a range covers (default: "rail")
+{reveal} `(optional)` "`(always)`"|"cursor" "cursor" draws the rail only while the cursor is inside the range (default: "always")
+{glyphs} `(optional)` `({body?: string, tail?: string})` Sign text for the covered lines and the last line (default: {body = "│", tail = "╰"})
+{priority} `(optional)` `(number)` Sign priority of the rail (default: 5)
 
 ------------------------------------------------------------------------------
                                                                    *user_config*
@@ -362,12 +420,13 @@ Fields ~
 {load} `(fun(): boolean)`
 {restore_buffer_bookmarks} `(fun(bufnr: number): boolean)`
 {save} `(fun(): boolean)`
-{annotate} `(fun(text?: string): boolean)`
+{annotate} `(fun(text?: string, range?: HauntLineRange): boolean)`
 {clear} `(fun(): boolean)`
 {clear_all} `(fun(): boolean)`
 {next} `(fun(): boolean)`
 {prev} `(fun(): boolean)`
 {delete_by_id} `(fun(bookmark_id: string): boolean)`
+{annotate_by_id} `(fun(bookmark_id: string, text: string): boolean)`
 {to_quickfix} `(fun(opts?: QuickfixOpts): boolean)`
 {yank_locations} `(fun(opts?: SidekickOpts): boolean)`
 {cleanup_buffer_tracking} `(fun(bufnr: number))`
@@ -377,27 +436,8 @@ Fields ~
 {_reset_for_testing} `(fun())`
 
 ------------------------------------------------------------------------------
-                                                    *cleanup_bookmark_visuals()*
-                `cleanup_bookmark_visuals`({bufnr}, {bookmark})
-Clean up all visual elements for a bookmark
-Removes extmarks, signs, and annotations from the buffer
-Parameters ~
-{bufnr} `(number)` Buffer number
-{bookmark} `(Bookmark)` The bookmark whose visuals should be cleaned up
-
-------------------------------------------------------------------------------
-                                                   *recreate_bookmark_visuals()*
-                `recreate_bookmark_visuals`({bufnr}, {bookmark})
-Re-create visual elements for a bookmark whose previous visuals were torn down.
-Used by delete-path rollback when save fails: the bookmark is being put back
-into the store, and the user's screen needs the sign/extmark/annotation back.
-Parameters ~
-{bufnr} `(number)` Buffer number
-{bookmark} `(Bookmark)` The bookmark to re-render. Its extmark/annotation IDs are reassigned.
-
-------------------------------------------------------------------------------
                                                  *create_and_persist_bookmark()*
-       `create_and_persist_bookmark`({bufnr}, {filepath}, {line}, {note})
+ `create_and_persist_bookmark`({bufnr}, {filepath}, {line}, {note}, {end_line})
 Create a bookmark with visual elements and persist it
 This is a helper function to avoid code duplication between toggle_annotation() and annotate()
 Parameters ~
@@ -405,18 +445,19 @@ Parameters ~
 {filepath} `(string)` Normalized absolute file path
 {line} `(number)` 1-based line number
 {note} `(string|nil)` Optional annotation text
+{end_line} `(optional)` `(number)` Optional 1-based last line, for a range annotation
 Return ~
 `(boolean)` success True if bookmark was created and persisted successfully
 
 ------------------------------------------------------------------------------
                                                   *update_bookmark_annotation()*
-     `update_bookmark_annotation`({bufnr}, {line}, {bookmark}, {new_note})
-Update an existing bookmark's annotation
+   `update_bookmark_annotation`({bufnr}, {bookmark}, {new_note}, {resize_to})
+Update an existing bookmark's annotation, and optionally its range
 Parameters ~
 {bufnr} `(number)` Buffer number
-{line} `(number)` 1-based line number
 {bookmark} `(Bookmark)` The bookmark to update
 {new_note} `(string)` The new annotation text
+{resize_to} `(optional)` `(number)` New 1-based last line. Equal to the first line makes it a single line.
 Return ~
 `(boolean)` success True if bookmark was updated and persisted successfully
 
@@ -425,9 +466,9 @@ Return ~
                             `M.toggle_annotation`()
 Toggle annotation visibility at the current cursor position.
 
-If a bookmark exists at the current line and has an annotation,
-this will show/hide the annotation virtual text. If no annotation
-exists, does nothing.
+Acts on the bookmark starting on the current line, else the innermost
+range containing it. If that bookmark has an annotation, this will
+show/hide the annotation virtual text. If no annotation exists, does nothing.
 
 Return ~
 `(boolean)` success True if toggled successfully
@@ -465,6 +506,9 @@ Return ~
                                   `M.delete`()
 Delete the bookmark at the current cursor position.
 
+Deletes the bookmark starting on the current line, else the innermost
+range containing it.
+
 Removes the bookmark from persistence and cleans up all visual elements
 (sign, extmarks, annotations).
 
@@ -476,16 +520,51 @@ Usage ~
   require('haunt.api').delete()
 <
 ------------------------------------------------------------------------------
+Class ~
+{HauntLineRange}
+Fields ~
+{line1} `(number)` 1-based first line
+{line2} `(number)` 1-based last line
+
+------------------------------------------------------------------------------
+                                                           *take_visual_range()*
+                             `take_visual_range`()
+Read the line range of the active Visual selection, then leave Visual mode.
+Uses getpos("v") and the cursor because '< and '> are not updated until
+Visual mode ends. Every Visual mode (v, V, CTRL-V) is treated as linewise.
+Return ~
+`(HauntLineRange|nil)` range nil when not in Visual mode
+
+------------------------------------------------------------------------------
+                                                             *normalize_range()*
+                    `normalize_range`({range}, {line_count})
+Order a line range and clamp it to the buffer.
+Parameters ~
+{range} `(HauntLineRange)`
+{line_count} `(number)` Lines in the buffer
+Return ~
+`(number|nil)` line First line, or nil when the range starts past the buffer
+Return ~
+`(number|nil)` end_line Last line
+
+------------------------------------------------------------------------------
                                                                   *M.annotate()*
-                              `M.annotate`({text})
+                         `M.annotate`({text}, {range})
 Add or edit an annotation for a bookmark.
 
-If a bookmark exists at the current line, updates its annotation.
-If no bookmark exists, creates a new bookmark with the annotation.
-Empty input cancels the operation.
+If a bookmark starts on the current line, updates its annotation.
+Otherwise creates a new bookmark with the annotation, even inside an
+existing range. Empty input cancels the operation.
+
+Called from Visual mode (any of v, V, CTRL-V), or given a `range`, the
+bookmark covers every selected line: it is anchored at the first line and
+its `end_line` is saved with it. A range of one line is a normal bookmark.
+If a bookmark already starts on the first line, it is resized to the
+range instead of creating a new one.
 
 Parameters ~
 {text} `(optional)` `(string)` Optional annotation text. If provided, skips the input prompt.
+{range} `(optional)` `(HauntLineRange)` Optional line range. Defaults to the Visual selection, if any.
 Return ~
 `(boolean)` success True if annotation was created/updated
 
@@ -496,6 +575,12 @@ Usage ~
 
   -- Set annotation programmatically
   require('haunt.api').annotate("TODO: Fix this bug")
+
+  -- Annotate a Visual selection
+  vim.keymap.set("x", "<leader>ha", function() require('haunt.api').annotate() end)
+
+  -- Annotate lines 40-52 programmatically
+  require('haunt.api').annotate("extract into a helper", { line1 = 40, line2 = 52 })
 <
 ------------------------------------------------------------------------------
                                                                      *M.clear()*
@@ -541,6 +626,29 @@ Usage ~
   local bookmarks = require('haunt.api').get_bookmarks()
   if #bookmarks > 0 then
     require('haunt.api').delete_by_id(bookmarks[1].id)
+  end
+<
+------------------------------------------------------------------------------
+                                                            *M.annotate_by_id()*
+                   `M.annotate_by_id`({bookmark_id}, {text})
+Set the annotation of a bookmark by its unique ID.
+
+Edits that exact bookmark without moving the cursor (e.g., from the
+picker), so it stays right when several bookmarks start on one line.
+Only the text changes; a range keeps its lines. Empty text cancels the
+operation.
+
+Parameters ~
+{bookmark_id} `(string)` The unique ID of the bookmark to edit
+{text} `(string)` The new annotation text
+Return ~
+`(boolean)` success True if the annotation was updated
+
+Usage ~
+>lua
+  local bookmarks = require('haunt.api').get_bookmarks()
+  if #bookmarks > 0 then
+    require('haunt.api').annotate_by_id(bookmarks[1].id, "revisit this")
   end
 <
 ------------------------------------------------------------------------------
@@ -744,6 +852,7 @@ Class ~
 Fields ~
 {file} `(string)` Absolute path while in memory; serialized as relative to project root unless `absolute=true`
 {line} `(number)` 1-based line number of the bookmark
+{end_line} `(optional)` `(number)` 1-based last line of a range annotation; nil for single-line bookmarks
 {note} `(string|nil)` Optional annotation text displayed as virtual text
 {id} `(string)` Unique bookmark identifier (auto-generated)
 {absolute} `(optional)` `(boolean)` Whether file is stored as absolute path (out-of-project)
@@ -762,8 +871,9 @@ Fields ~
 {_get_v1_storage_path} `(fun(repo_root: string, branch: string|nil, per_branch: boolean|nil): string)`
 {save_bookmarks} `(fun(bookmarks: Bookmark[], filepath?: string, project_root?: string|nil): boolean)`
 {load_bookmarks} `(fun(filepath?: string): Bookmark[]|nil)`
-{create_bookmark} `(fun(file: string, line: number, note?: string): Bookmark|nil,)` string|nil
+{create_bookmark} `(fun(file: string, line: number, note?: string, end_line?: number): Bookmark|nil,)` string|nil
 {is_valid_bookmark} `(fun(bookmark: table): boolean)`
+{normalize_end_line} `(fun(line: number, end_line: any): number|nil)`
 {_build_serializable} `(fun(bookmarks: Bookmark[], project_root?: string|nil): table[])`
 
 ------------------------------------------------------------------------------
@@ -905,6 +1015,18 @@ Return ~
 `(Bookmark[]|nil)` bookmarks Array on success/empty, nil on failure
 
 ------------------------------------------------------------------------------
+                                                        *M.normalize_end_line()*
+                   `M.normalize_end_line`({line}, {end_line})
+The one rule for "is a range": a bookmark has an end_line only when it is
+a number past its first line. Anything else (nil, one line, garbage) is a
+single-line bookmark, so readers only need to test `end_line ~= nil`.
+Parameters ~
+{line} `(number)` 1-based first line
+{end_line} `(any)` Candidate 1-based last line
+Return ~
+`(number|nil)` end_line The last line, or nil for a single-line bookmark
+
+------------------------------------------------------------------------------
                                                         *generate_bookmark_id()*
                      `generate_bookmark_id`({file}, {line})
 Generate a unique bookmark ID
@@ -914,11 +1036,12 @@ Generate a unique bookmark ID
 
 ------------------------------------------------------------------------------
                                                            *M.create_bookmark()*
-                  `M.create_bookmark`({file}, {line}, {note})
+            `M.create_bookmark`({file}, {line}, {note}, {end_line})
 Create a new bookmark. Does NOT save it!
 @param file string Absolute path to the file
 @param line number 1-based line number
 @param note? string Optional annotation text
+@param end_line? number Optional 1-based last line, for a range annotation
 @return Bookmark|nil bookmark A new bookmark table, or nil if validation fails
 @return string|nil error_msg Error message if validation fails
 
@@ -954,6 +1077,9 @@ Picker actions: ~
   - `a` (normal mode): Edit the bookmark's annotation (`ctrl-e` in fzf-lua)
 
 The keybindings can be customized via |HauntConfig|.picker_keys.
+
+Range annotations are labelled `path:45–48` in Snacks and Telescope,
+and fzf-lua adds an `L45–48` token after `path:line:col`.
 
 ------------------------------------------------------------------------------
                                                                              *M*
@@ -1023,7 +1149,7 @@ Fields ~
 Get bookmark locations formatted for sidekick.nvim.
 
 Returns bookmarks in sidekick-compatible format:
-`- @/{path} :L{line} - "{note}"`
+`- @/{path} :L{line} - "{note}"`, or `:L{line}-L{end_line}` for a range
 
 Parameters ~
 {opts} `(optional)` `(SidekickOpts)` Options for filtering and formatting
@@ -1049,7 +1175,7 @@ Usage ~
 haunt.nvim provides the following user commands:
 
 `:HauntToggle` - Toggle bookmark annotation visibility
-`:HauntAnnotate [text]` - Add or edit annotation for bookmark at cursor
+`:[range]HauntAnnotate [text]` - Add or edit annotation for bookmark at cursor, or annotate a line range (e.g. `:'<,'>HauntAnnotate`)
 `:HauntDelete` - Delete bookmark at current line
 `:HauntNext` - Jump to next bookmark
 `:HauntPrev` - Jump to previous bookmark
@@ -1068,6 +1194,7 @@ Fields ~
 {desc} `(string)`
 {has_args} `(optional)` `(boolean)`
 {args} `(optional)` `(table)`
+{range} `(optional)` `(boolean)`
 
 ------------------------------------------------------------------------------
                                                                       *commands*
