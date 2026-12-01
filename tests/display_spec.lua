@@ -618,6 +618,112 @@ describe("haunt.display", function()
 		end)
 	end)
 
+	describe("render_bookmark / clear_bookmark / render_note / clear_note", function()
+		local bufnr
+
+		before_each(function()
+			bufnr = vim.api.nvim_create_buf(false, true)
+			vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, { "Line 1", "Line 2", "Line 3", "Line 4" })
+		end)
+
+		after_each(function()
+			if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+				vim.api.nvim_buf_delete(bufnr, { force = true })
+			end
+		end)
+
+		--- Count haunt extmarks in the buffer.
+		---@return number count
+		local function mark_count()
+			return #vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, {})
+		end
+
+		--- Count haunt signs in the buffer.
+		---@return number count
+		local function sign_count()
+			return #vim.fn.sign_getplaced(bufnr, { group = "haunt_signs" })[1].signs
+		end
+
+		it("draws the tracking mark, sign and note", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+
+			assert.is_true(display.render_bookmark(bufnr, bookmark, true))
+
+			assert.is_number(bookmark.extmark_id)
+			assert.is_number(bookmark.annotation_extmark_id)
+			assert.are.equal(2, mark_count())
+			assert.are.equal(1, sign_count())
+		end)
+
+		it("skips the note when show_note is false", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+
+			display.render_bookmark(bufnr, bookmark, false)
+
+			assert.is_nil(bookmark.annotation_extmark_id)
+			assert.are.equal(1, mark_count())
+		end)
+
+		it("does not duplicate visuals when called twice", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+
+			display.render_bookmark(bufnr, bookmark, true)
+			display.render_bookmark(bufnr, bookmark, true)
+
+			assert.are.equal(2, mark_count())
+			assert.are.equal(1, sign_count())
+		end)
+
+		it("returns false when the line is out of range", function()
+			local bookmark = persistence.create_bookmark("test.lua", 99, "note")
+
+			assert.is_false(display.render_bookmark(bufnr, bookmark, true))
+			assert.is_nil(bookmark.extmark_id)
+			assert.are.equal(0, mark_count())
+		end)
+
+		it("clear_bookmark removes everything and resets the IDs", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+			display.render_bookmark(bufnr, bookmark, true)
+
+			display.clear_bookmark(bufnr, bookmark)
+
+			assert.is_nil(bookmark.extmark_id)
+			assert.is_nil(bookmark.annotation_extmark_id)
+			assert.are.equal(0, mark_count())
+			assert.are.equal(0, sign_count())
+		end)
+
+		it("render_note replaces the note and can move it", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+			display.render_bookmark(bufnr, bookmark, true)
+
+			bookmark.line = 3
+			display.render_note(bufnr, bookmark)
+
+			assert.are.equal(2, mark_count())
+			assert.are.equal(3, display.get_extmark_line(bufnr, bookmark.annotation_extmark_id))
+		end)
+
+		it("render_note draws nothing for a bookmark without a note", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2)
+
+			assert.is_nil(display.render_note(bufnr, bookmark))
+			assert.are.equal(0, mark_count())
+		end)
+
+		it("clear_note keeps the tracking mark and sign", function()
+			local bookmark = persistence.create_bookmark("test.lua", 2, "note")
+			display.render_bookmark(bufnr, bookmark, true)
+
+			display.clear_note(bufnr, bookmark)
+
+			assert.is_nil(bookmark.annotation_extmark_id)
+			assert.are.equal(1, mark_count())
+			assert.are.equal(1, sign_count())
+		end)
+	end)
+
 	describe("clear_buffer_marks", function()
 		local bufnr
 
@@ -700,6 +806,176 @@ describe("haunt.display", function()
 				end
 			end
 			assert.is_false(found)
+		end)
+	end)
+
+	describe("HauntRange highlight", function()
+		it("links to the bookmark sign highlight by default", function()
+			vim.api.nvim_set_hl(0, "HauntRange", {})
+			config.setup({ sign_hl = "WarningMsg" })
+			local bufnr = vim.api.nvim_create_buf(false, true)
+
+			display.show_annotation(bufnr, 1, "note")
+
+			assert.are.equal("WarningMsg", vim.api.nvim_get_hl(0, { name = "HauntRange" }).link)
+			vim.api.nvim_buf_delete(bufnr, { force = true })
+		end)
+
+		it("keeps a user definition", function()
+			vim.api.nvim_set_hl(0, "HauntRange", { fg = "#ff0000" })
+			local bufnr = vim.api.nvim_create_buf(false, true)
+
+			display.show_annotation(bufnr, 1, "note")
+
+			assert.are.equal(0xff0000, vim.api.nvim_get_hl(0, { name = "HauntRange" }).fg)
+			vim.api.nvim_set_hl(0, "HauntRange", {})
+			vim.api.nvim_buf_delete(bufnr, { force = true })
+		end)
+	end)
+
+	describe("range rail", function()
+		local bufnr
+
+		before_each(function()
+			bufnr = vim.api.nvim_create_buf(false, true)
+			local lines = {}
+			for i = 1, 12 do
+				lines[i] = "line " .. i
+			end
+			vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+		end)
+
+		after_each(function()
+			if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
+				vim.api.nvim_buf_delete(bufnr, { force = true })
+			end
+		end)
+
+		--- The rail signs in the buffer, keyed by 1-based line.
+		---@return table<number, string> rows
+		local function rail()
+			local rows = {}
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			for _, mark in ipairs(marks) do
+				if mark[4].sign_text then
+					rows[mark[2] + 1] = vim.trim(mark[4].sign_text)
+				end
+			end
+			return rows
+		end
+
+		it("draws a body sign on each covered line and a tail on the last", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, "range", 10)
+			display.render_bookmark(bufnr, bookmark, true)
+
+			assert.are.same({ [6] = "│", [7] = "│", [8] = "│", [9] = "│", [10] = "╰" }, rail())
+		end)
+
+		it("draws the rail below gitsigns with the HauntRange highlight", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, nil, 6)
+			display.render_bookmark(bufnr, bookmark, false)
+
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			local tail = vim.iter(marks):find(function(mark)
+				return mark[4].sign_text ~= nil
+			end)
+			assert.are.equal(5, tail[4].priority)
+			assert.are.equal("HauntRange", tail[4].sign_hl_group)
+		end)
+
+		it("leaves a single line bookmark without a rail", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, "single")
+			display.render_bookmark(bufnr, bookmark, true)
+
+			assert.are.same({}, rail())
+		end)
+
+		it("keeps a single nested in a range on its own sign", function()
+			local range = persistence.create_bookmark("test.lua", 5, "range", 10)
+			local single = persistence.create_bookmark("test.lua", 7, "single")
+			display.render_bookmark(bufnr, range, true)
+			display.render_bookmark(bufnr, single, true)
+
+			-- The rail still covers 7; the bookmark sign outranks it there
+			assert.are.equal("│", rail()[7])
+			local placed = vim.fn.sign_getplaced(bufnr, { group = "haunt_signs", lnum = 7 })[1].signs
+			assert.are.equal(1, #placed)
+			assert.is_true(placed[1].priority > 5)
+		end)
+
+		it("keeps the outer rail unbroken over a nested range's tail", function()
+			local outer = persistence.create_bookmark("test.lua", 2, nil, 10)
+			local inner = persistence.create_bookmark("test.lua", 4, nil, 6)
+			display.render_bookmark(bufnr, outer, false)
+			display.render_bookmark(bufnr, inner, false)
+
+			local rows = rail()
+			assert.are.equal("│", rows[6])
+			assert.are.equal("╰", rows[10])
+		end)
+
+		it("uses the configured glyphs and priority", function()
+			config.setup({ range = { glyphs = { body = "┃", tail = "┗" }, priority = 3 } })
+			local bookmark = persistence.create_bookmark("test.lua", 5, nil, 7)
+			display.render_bookmark(bufnr, bookmark, false)
+
+			assert.are.same({ [6] = "┃", [7] = "┗" }, rail())
+		end)
+
+		it("draws nothing with style none", function()
+			config.setup({ range = { style = "none" } })
+			local bookmark = persistence.create_bookmark("test.lua", 5, "range", 10)
+			display.render_bookmark(bufnr, bookmark, true)
+
+			assert.are.same({}, rail())
+			assert.are.equal(5, display.get_extmark_line(bufnr, bookmark.extmark_id))
+		end)
+
+		it("clear_bookmark removes the rail", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, "range", 10)
+			display.render_bookmark(bufnr, bookmark, true)
+
+			display.clear_bookmark(bufnr, bookmark)
+
+			assert.are.same({}, rail())
+		end)
+
+		it("clear_bookmark keeps the rail of another range", function()
+			local a = persistence.create_bookmark("test.lua", 2, nil, 3)
+			local b = persistence.create_bookmark("test.lua", 5, nil, 6)
+			display.render_bookmark(bufnr, a, false)
+			display.render_bookmark(bufnr, b, false)
+
+			display.clear_bookmark(bufnr, a)
+
+			assert.are.same({ [6] = "╰" }, rail())
+		end)
+
+		it("render_bookmark again does not duplicate the rail", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, nil, 7)
+			display.render_bookmark(bufnr, bookmark, false)
+			display.render_bookmark(bufnr, bookmark, false)
+
+			local marks = vim.api.nvim_buf_get_extmarks(bufnr, display.get_namespace(), 0, -1, { details = true })
+			local signs = vim
+				.iter(marks)
+				:filter(function(mark)
+					return mark[4].sign_text ~= nil
+				end)
+				:totable()
+			assert.are.equal(2, #signs)
+		end)
+
+		it("clear_buffer_marks forgets the buffer's ranges", function()
+			local bookmark = persistence.create_bookmark("test.lua", 5, nil, 7)
+			display.render_bookmark(bufnr, bookmark, false)
+
+			display.clear_buffer_marks(bufnr)
+			-- A fresh mark may reuse the old tracking ID; it must not grow a rail
+			vim.api.nvim_buf_set_extmark(bufnr, display.get_namespace(), 0, 0, { end_row = 3, end_col = 0 })
+			display.refresh_rails(bufnr)
+
+			assert.are.same({}, rail())
 		end)
 	end)
 end)
