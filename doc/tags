@@ -1,9 +1,11 @@
 Bookmark	haunt.txt	/*Bookmark*
 HauntConfig	haunt.txt	/*HauntConfig*
+HauntRangeConfig	haunt.txt	/*HauntRangeConfig*
 M	haunt.txt	/*M*
 M._build_serializable()	haunt.txt	/*M._build_serializable()*
 M._get_v1_storage_path()	haunt.txt	/*M._get_v1_storage_path()*
 M.annotate()	haunt.txt	/*M.annotate()*
+M.annotate_by_id()	haunt.txt	/*M.annotate_by_id()*
 M.are_annotations_visible()	haunt.txt	/*M.are_annotations_visible()*
 M.change_data_dir()	haunt.txt	/*M.change_data_dir()*
 M.cleanup_buffer_tracking()	haunt.txt	/*M.cleanup_buffer_tracking()*
@@ -25,6 +27,7 @@ M.is_valid_bookmark()	haunt.txt	/*M.is_valid_bookmark()*
 M.load()	haunt.txt	/*M.load()*
 M.load_bookmarks()	haunt.txt	/*M.load_bookmarks()*
 M.next()	haunt.txt	/*M.next()*
+M.normalize_end_line()	haunt.txt	/*M.normalize_end_line()*
 M.prev()	haunt.txt	/*M.prev()*
 M.reload()	haunt.txt	/*M.reload()*
 M.restore_buffer_bookmarks()	haunt.txt	/*M.restore_buffer_bookmarks()*
@@ -39,7 +42,6 @@ M.toggle_annotation()	haunt.txt	/*M.toggle_annotation()*
 M.yank_locations()	haunt.txt	/*M.yank_locations()*
 _initialized	haunt.txt	/*_initialized*
 build_save_payload()	haunt.txt	/*build_save_payload()*
-cleanup_bookmark_visuals()	haunt.txt	/*cleanup_bookmark_visuals()*
 commands	haunt.txt	/*commands*
 create_and_persist_bookmark()	haunt.txt	/*create_and_persist_bookmark()*
 generate_bookmark_id()	haunt.txt	/*generate_bookmark_id()*
@@ -53,13 +55,15 @@ haunt-migration	haunt.txt	/*haunt-migration*
 haunt-persistence	haunt.txt	/*haunt-persistence*
 haunt-picker	haunt.txt	/*haunt-picker*
 haunt-quickstart	haunt.txt	/*haunt-quickstart*
+haunt-ranges	haunt.txt	/*haunt-ranges*
 haunt-sharing	haunt.txt	/*haunt-sharing*
 haunt-sidekick	haunt.txt	/*haunt-sidekick*
 haunt-troubleshooting	haunt.txt	/*haunt-troubleshooting*
 haunt.nvim	haunt.txt	/*haunt.nvim*
+normalize_range()	haunt.txt	/*normalize_range()*
 path_for_key()	haunt.txt	/*path_for_key()*
-recreate_bookmark_visuals()	haunt.txt	/*recreate_bookmark_visuals()*
 relative	haunt.txt	/*relative*
 resolve_v2_bookmarks()	haunt.txt	/*resolve_v2_bookmarks()*
+take_visual_range()	haunt.txt	/*take_visual_range()*
 update_bookmark_annotation()	haunt.txt	/*update_bookmark_annotation()*
 user_config	haunt.txt	/*user_config*

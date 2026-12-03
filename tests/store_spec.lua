@@ -179,6 +179,123 @@ describe("haunt.store", function()
 			assert.are.equal("file_a", bookmark_a.id)
 			assert.are.equal("file_b", bookmark_b.id)
 		end)
+
+		it("ignores a range that only contains the line", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "range" })
+
+			assert.is_nil(store.get_bookmark_at_line("/test.lua", 75))
+			assert.are.equal("range", store.get_bookmark_at_line("/test.lua", 70).id)
+		end)
+
+		-- Edits can stack bookmarks on one start line (docs/visual-annotations/priority.md)
+		it("prefers a single line over a range on a stacked start line", function()
+			store.add_bookmark({ file = "/test.lua", line = 3, end_line = 5, id = "range" })
+			store.add_bookmark({ file = "/test.lua", line = 3, id = "single" })
+
+			local bookmark, index = store.get_bookmark_at_line("/test.lua", 3)
+
+			assert.are.equal("single", bookmark.id)
+			assert.are.equal(2, index)
+		end)
+
+		it("prefers the smaller range on a stacked start line", function()
+			store.add_bookmark({ file = "/test.lua", line = 3, end_line = 9, id = "big" })
+			store.add_bookmark({ file = "/test.lua", line = 3, end_line = 4, id = "small" })
+
+			assert.are.equal("small", store.get_bookmark_at_line("/test.lua", 3).id)
+		end)
+
+		it("prefers the older bookmark when the size ties", function()
+			store.add_bookmark({ file = "/test.lua", line = 3, id = "older" })
+			store.add_bookmark({ file = "/test.lua", line = 3, id = "newer" })
+			store.add_bookmark({ file = "/test.lua", line = 7, end_line = 9, id = "older_range" })
+			store.add_bookmark({ file = "/test.lua", line = 7, end_line = 9, id = "newer_range" })
+
+			assert.are.equal("older", store.get_bookmark_at_line("/test.lua", 3).id)
+			assert.are.equal("older_range", store.get_bookmark_at_line("/test.lua", 7).id)
+		end)
+	end)
+
+	describe("add_bookmark at an index", function()
+		it("inserts at the index", function()
+			store.add_bookmark({ file = "/test.lua", line = 1, id = "a" })
+			store.add_bookmark({ file = "/test.lua", line = 2, id = "b" })
+			store.add_bookmark({ file = "/test.lua", line = 3, id = "c" }, 1)
+
+			local ids = vim
+				.iter(store.get_bookmarks())
+				:map(function(bookmark)
+					return bookmark.id
+				end)
+				:totable()
+			assert.are.same({ "c", "a", "b" }, ids)
+		end)
+
+		it("appends when the index is past the end", function()
+			store.add_bookmark({ file = "/test.lua", line = 1, id = "a" })
+			store.add_bookmark({ file = "/test.lua", line = 2, id = "b" }, 9)
+
+			assert.are.equal("b", store.get_bookmarks()[2].id)
+		end)
+	end)
+
+	describe("get_innermost_bookmark", function()
+		it("returns the bookmark starting on the line", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "range" })
+			store.add_bookmark({ file = "/test.lua", line = 75, id = "single" })
+
+			local bookmark, index = store.get_innermost_bookmark("/test.lua", 75)
+
+			assert.are.equal("single", bookmark.id)
+			assert.are.equal(2, index)
+		end)
+
+		it("falls back to a range containing the line", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "range" })
+			store.add_bookmark({ file = "/test.lua", line = 75, id = "single" })
+
+			assert.are.equal("range", store.get_innermost_bookmark("/test.lua", 76).id)
+			assert.are.equal("range", store.get_innermost_bookmark("/test.lua", 80).id)
+		end)
+
+		it("returns nil outside every range", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "range" })
+
+			assert.is_nil(store.get_innermost_bookmark("/test.lua", 69))
+			assert.is_nil(store.get_innermost_bookmark("/test.lua", 81))
+			assert.is_nil(store.get_innermost_bookmark("/other.lua", 75))
+			assert.is_nil(store.get_innermost_bookmark("", 75))
+		end)
+
+		it("picks the smallest of nested ranges", function()
+			store.add_bookmark({ file = "/test.lua", line = 60, end_line = 90, id = "outer" })
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "inner" })
+
+			assert.are.equal("inner", store.get_innermost_bookmark("/test.lua", 75).id)
+			assert.are.equal("outer", store.get_innermost_bookmark("/test.lua", 85).id)
+		end)
+
+		it("picks the smaller of partially overlapping ranges", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "wide" })
+			store.add_bookmark({ file = "/test.lua", line = 75, end_line = 78, id = "narrow" })
+
+			assert.are.equal("narrow", store.get_innermost_bookmark("/test.lua", 77).id)
+			assert.are.equal("wide", store.get_innermost_bookmark("/test.lua", 79).id)
+		end)
+
+		it("prefers the older of equally sized overlapping ranges", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "older" })
+			store.add_bookmark({ file = "/test.lua", line = 75, end_line = 85, id = "newer" })
+
+			assert.are.equal("older", store.get_innermost_bookmark("/test.lua", 78).id)
+		end)
+
+		it("prefers a range starting on the line over a smaller containing range", function()
+			store.add_bookmark({ file = "/test.lua", line = 70, end_line = 80, id = "containing" })
+			store.add_bookmark({ file = "/test.lua", line = 75, end_line = 95, id = "starting" })
+
+			assert.are.equal("starting", store.get_innermost_bookmark("/test.lua", 75).id)
+		end)
 	end)
 
 	describe("get_sorted_bookmarks_for_file", function()
@@ -422,6 +539,60 @@ describe("haunt.store", function()
 				mock_persistence.saved_bookmarks[1].line,
 				"expected save to capture the extmark's current line, not the stale bookmark.line"
 			)
+		end)
+	end)
+
+	-- Issue #108: range bookmarks sync their end line as well as their start.
+	describe("range sync", function()
+		local display, bufnr, tmpfile
+
+		before_each(function()
+			display = require("haunt.display")
+			bufnr, tmpfile = helpers.create_test_buffer({ "one", "two", "three", "four", "five", "six" })
+
+			local extmark_id = display.set_bookmark_mark(bufnr, { line = 2, end_line = 4 })
+			store.add_bookmark({
+				file = tmpfile,
+				line = 2,
+				end_line = 4,
+				id = "range",
+				extmark_id = extmark_id,
+			})
+		end)
+
+		after_each(function()
+			helpers.cleanup_buffer(bufnr, tmpfile)
+		end)
+
+		it("saves the tracked range, not the range it was created with", function()
+			vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, { "new top" })
+
+			store.save()
+
+			local saved = mock_persistence.saved_bookmarks[1]
+			assert.are.equal(3, saved.line)
+			assert.are.equal(5, saved.end_line)
+		end)
+
+		it("collapses to one line when every line of the range is deleted", function()
+			vim.api.nvim_buf_set_lines(bufnr, 1, 4, false, {})
+
+			local bookmark = store.get_bookmarks()[1]
+			assert.are.equal(2, bookmark.line)
+			assert.is_nil(bookmark.end_line)
+		end)
+
+		it("gets its range back when the deletion is undone", function()
+			vim.cmd("let &undolevels = &undolevels")
+			vim.cmd("normal! 2G3dd")
+			-- A read while the range is gone syncs it down to one line.
+			assert.is_nil(store.get_bookmarks()[1].end_line)
+
+			vim.cmd("normal! u")
+
+			local bookmark = store.get_bookmarks()[1]
+			assert.are.equal(2, bookmark.line)
+			assert.are.equal(4, bookmark.end_line)
 		end)
 	end)
 

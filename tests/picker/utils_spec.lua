@@ -135,6 +135,44 @@ describe("haunt.picker.utils", function()
 			-- Text should not contain "nil"
 			assert.is_falsy(items[1].text:match("nil"))
 		end)
+
+		it("labels a range with its span and ends the preview on its last line", function()
+			api.annotate("block", { line1 = 1, line2 = 3 })
+
+			local item = utils.build_picker_items(api.get_bookmarks())[1]
+			assert.are.equal(3, item.end_line)
+			assert.are.same({ 3, #"Line 3" }, item.end_pos)
+			assert.truthy(item.text:find(":1–3 block", 1, true))
+		end)
+
+		it("reads the range end from disk when the file is not loaded", function()
+			local disk_file = vim.fn.tempname() .. ".lua"
+			vim.fn.writefile({ "a", "bb", "ccc" }, disk_file)
+
+			local item = utils.build_picker_items({
+				{ file = disk_file, line = 1, end_line = 3, id = "disk" },
+			})[1]
+			vim.fn.delete(disk_file)
+
+			assert.are.same({ 3, 3 }, item.end_pos)
+		end)
+
+		it("keeps a single line without an end", function()
+			vim.api.nvim_win_set_cursor(0, { 2, 0 })
+			api.annotate("single")
+
+			local item = utils.build_picker_items(api.get_bookmarks())[1]
+			assert.is_nil(item.end_line)
+			assert.is_nil(item.end_pos)
+			assert.truthy(item.text:find(":2 single", 1, true))
+		end)
+	end)
+
+	describe("line_label()", function()
+		it("formats a single line and a range", function()
+			assert.are.equal("45", utils.line_label(45))
+			assert.are.equal("45–48", utils.line_label(45, 48))
+		end)
 	end)
 
 	describe("jump_to_bookmark()", function()
@@ -294,6 +332,45 @@ describe("haunt.picker.utils", function()
 			-- Check that the annotation was updated
 			local updated_bookmarks = api.get_bookmarks()
 			assert.are.equal("Updated annotation", updated_bookmarks[1].note)
+		end)
+
+		it("edits the picked bookmark when two start on one line", function()
+			helpers.cleanup_buffer(bufnr, test_file)
+			bufnr, test_file = helpers.create_test_buffer({ "1", "2", "3", "4", "5", "6", "7", "8", "9" })
+			api.annotate("range", { line1 = 3, line2 = 8 })
+			vim.api.nvim_win_set_cursor(0, { 4, 0 })
+			api.annotate("single")
+			-- Deleting line 3 stacks both bookmarks on line 3
+			vim.api.nvim_win_set_cursor(0, { 3, 0 })
+			vim.cmd("normal! dd")
+
+			local updates = {}
+			require("haunt.hooks").on_update(function(ctx)
+				table.insert(updates, ctx.new_note)
+			end)
+
+			local range_item = vim.iter(utils.build_picker_items(api.get_bookmarks())):find(function(item)
+				return item.note == "range"
+			end)
+			vim.fn.input = function()
+				return "range edited"
+			end
+
+			utils.handle_edit_annotation({
+				item = range_item,
+				close_picker = function() end,
+				reopen_picker = function() end,
+			})
+
+			local notes = vim
+				.iter(api.get_bookmarks())
+				:map(function(bookmark)
+					return bookmark.note
+				end)
+				:totable()
+			table.sort(notes)
+			assert.are.same({ "range edited", "single" }, notes)
+			assert.are.same({ "range edited" }, updates)
 		end)
 
 		it("reopens picker without saving when cancelled with no existing annotation", function()

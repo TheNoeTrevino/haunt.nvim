@@ -11,7 +11,7 @@ on:
 
 jobs:
   ci:
-    uses: noe.trevino/ci/.forgejo/workflows/nvim-plugins-ci.yml@449142410acb16c7e40c38234d466b3351417e8a
+    uses: noe.trevino/ci/.forgejo/workflows/nvim-plugins-ci.yml@main
     secrets: inherit
     with:
       plugin: haunt.nvim
