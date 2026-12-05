@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.4.0](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/compare/v1.3.1...v1.4.0) (2026-12-03)
+
+
+### Features
+
+* **api:** annotate the Visual selection ([80aa10f](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/80aa10f4c197eec58e982b29ccfbe4399b8b61c3)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** delete and toggle the innermost bookmark ([c29ab04](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/c29ab0498595a65593edd7d3cf7cece02e20678e)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** hide range rails while annotations are toggled off ([0195edd](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/0195edd81961d80ddfda400d3608550f12c61781)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** let annotate() take a line range ([6cb62db](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/6cb62db5f8546253ae101cb8795bdb082e35863c)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** resize a range annotation from a new selection ([02ea447](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/02ea4473164cea57f653b2ab6ba8188710268459)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** span range bookmarks in the quickfix list ([eaea7df](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/eaea7df39fc87ba97ffbcfc11ae090c9771d2090)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **commands:** accept a range on :HauntAnnotate ([4b5ac2a](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/4b5ac2a5a19908900e677a6771d460a3f8e363cc)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **config:** add a range block for drawing range annotations ([ce317e1](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/ce317e1b1052adbc1dd3fb56f22c8b819c7a79fe)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **display:** add a HauntRange highlight group ([1e261c2](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/1e261c2f12d39170397f1bb5a3d35e8fc97a5e89)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **display:** draw a rail down the lines of a range annotation ([bd00db5](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/bd00db5cb109f0bcc5d7e5355099f3975470c0ef)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **display:** keep the range rail in step with buffer edits ([088ae9a](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/088ae9a3e43249c9a2fb6dc51bdbcbf740f524e8)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **display:** reveal a range rail only around the cursor ([03366ea](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/03366ea5d49ba7ae79a7bebaca90636701a6851a)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **display:** track range bookmarks with a ranged extmark ([6c9cef3](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/6c9cef3d8346f2275674ec57720b2f0696aec108)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **hooks:** carry end_line in bookmark hook payloads ([95e7210](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/95e7210b6e04c81f003e6ca13eb69dc05c27274f)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **persistence:** store an optional end_line for range bookmarks ([e0c865a](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/e0c865aba0237429ffbe465afd65cdc44d12a3e7)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **picker:** add picker_opts config for default picker options ([4f6ec40](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/4f6ec4090ca2a429cfd0f7c0355aeeea65dcaa3b)), closes [#107](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/107)
+* **picker:** label and preview range bookmarks ([701f4e3](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/701f4e3378faa91784c8749db14e76a384fe5a7f)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **sidekick:** write range bookmarks as :L45-L48 ([b95d5da](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/b95d5da677dbca64f03d721de66ef8f1b2ce9170)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **store:** add an innermost bookmark lookup ([0bed116](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/0bed116236daffe7278394d4f66f2bb11c4bff80)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **store:** sync end_line from the tracking extmark ([303ae8b](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/303ae8b4128a44e6bce8cbefc0e76628ab672f3f)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+
+
+### Bug Fixes
+
+* **api:** reject an annotate range past the end of the buffer ([7004217](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/70042173873070fae8f3265af81492be1e274d9a)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **api:** restore a deleted bookmark at its old index on rollback ([ecad5b8](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/ecad5b8abfee970ece3223a88a07ea9f8a41fa32)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **fzf:** honor fzf-lua path settings and stop binding plain letters ([4e07851](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/4e078519df6fdeb1ae4da2a5b6a1b25ec60a949b)), closes [#107](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/107)
+* **picker:** edit the picked annotation by id ([0b91031](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/0b91031bbb87c87a059b6afbd85bf199785f34c5)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **restoration:** drop stale extmark ids before restoring a buffer ([e17503e](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/e17503e2ea476748ed2d7acb7ac7a3c641f57fd8)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+* **snacks:** format paths with the Snacks file formatter ([db78ade](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/db78adee42ab217f4b864f17406bbbb386909606)), closes [#107](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/107)
+* **telescope:** respect path_display and user attach_mappings ([8d18b03](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/8d18b0339b7b24d2a979432737f2b3aaa363e7db)), closes [#107](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/107)
+
+
+### Performance Improvements
+
+* reduce time-to-interactive for large git repos ([31d0bc7](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/31d0bc7cfe41139533c2c022f5a8ba580701d481))
+* reduce time-to-interactive for large git repos ([0507755](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/0507755988372efaf073bc760a32e51765b1c482))
+* **store:** find the innermost bookmark in one synced pass ([a3c963a](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/commit/a3c963aff7d1df9d2e1f5924a21988cc5b315190)), closes [#108](https://git.thenoetrevino.com/noe.trevino/haunt.nvim/issues/108)
+
 ## [1.3.1](https://github.com/TheNoeTrevino/haunt.nvim/compare/v1.3.0...v1.3.1) (2026-08-09)
 
 
